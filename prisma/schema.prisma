@@ -1,0 +1,389 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+enum AuctionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  SCHEDULED
+  LIVE
+  ENDED
+  CANCELLED
+  REJECTED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  DISPUTED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum NotificationType {
+  BID_PLACED
+  OUTBID
+  AUCTION_WON
+  AUCTION_ENDING
+  AUCTION_APPROVED
+  AUCTION_REJECTED
+  ORDER_UPDATE
+  PAYMENT_UPDATE
+  NEW_MESSAGE
+  SYSTEM
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model User {
+  id                 String   @id @default(cuid())
+  name               String
+  email              String   @unique
+  passwordHash       String
+  phone              String?
+  avatarUrl          String?
+  bio                String?
+  role               UserRole @default(BUYER)
+  isVerified         Boolean  @default(false)
+  isSuspended        Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  sessions               Session[]
+  auctions               Auction[] @relation("AuctionSeller")
+  wonAuctions            Auction[] @relation("AuctionWinner")
+  bids                   Bid[] @relation("Bidder")
+  autoBids               AutoBid[]
+  watchlist              Watchlist[]
+  ordersAsBuyer          Order[] @relation("OrderBuyer")
+  ordersAsSeller         Order[] @relation("OrderSeller")
+  notifications          Notification[]
+  conversationMemberships ConversationParticipant[]
+  sentMessages           Message[]
+  reportsFiled           Report[] @relation("ReportReporter")
+  reportsAgainst         Report[] @relation("ReportTargetUser")
+  fraudAlertsOnUser      FraudAlert[] @relation("FraudTargetUser")
+  fraudAlertsAssigned    FraudAlert[] @relation("FraudReviewer")
+  activityLogs           ActivityLog[]
+  reviewsGiven           Review[] @relation("ReviewAuthor")
+  reviewsReceived        Review[] @relation("ReviewTarget")
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  auctions Auction[]
+
+  @@index([isActive])
+}
+
+model Auction {
+  id                     String        @id @default(cuid())
+  title                  String
+  slug                   String        @unique
+  description            String
+  condition              String
+  startingPricePaise     Int
+  currentBidPaise        Int
+  reservePricePaise      Int?
+  bidIncrementPaise      Int           @default(10000)
+  status                 AuctionStatus @default(DRAFT)
+  startsAt               DateTime
+  endsAt                 DateTime
+  originalEndsAt         DateTime
+  antiSnipeWindowSeconds Int           @default(30)
+  antiSnipeExtensionSeconds Int        @default(120)
+  viewCount              Int           @default(0)
+  approvedAt             DateTime?
+  rejectionReason        String?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  sellerId               String
+  categoryId             String
+  winnerId               String?
+
+  seller    User     @relation("AuctionSeller", fields: [sellerId], references: [id])
+  winner    User?    @relation("AuctionWinner", fields: [winnerId], references: [id])
+  category  Category @relation(fields: [categoryId], references: [id])
+  images    AuctionImage[]
+  bids      Bid[]
+  autoBids  AutoBid[]
+  watchlists Watchlist[]
+  order     Order?
+  reports   Report[]
+  fraudAlerts FraudAlert[]
+
+  @@index([status, startsAt, endsAt])
+  @@index([categoryId, status])
+  @@index([sellerId])
+  @@index([createdAt])
+}
+
+model AuctionImage {
+  id        String   @id @default(cuid())
+  auctionId String
+  url       String
+  altText   String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@index([auctionId, sortOrder])
+}
+
+model Bid {
+  id             String   @id @default(cuid())
+  auctionId      String
+  bidderId       String
+  amountPaise    Int
+  isProxyBid     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  bidder  User    @relation("Bidder", fields: [bidderId], references: [id])
+
+  @@index([auctionId, createdAt])
+  @@index([bidderId, createdAt])
+}
+
+model AutoBid {
+  id                String   @id @default(cuid())
+  auctionId         String
+  userId            String
+  maxBidPaise       Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([auctionId, userId])
+  @@index([auctionId, maxBidPaise])
+}
+
+model Watchlist {
+  id        String   @id @default(cuid())
+  userId    String
+  auctionId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, auctionId])
+  @@index([auctionId])
+}
+
+model Order {
+  id                 String      @id @default(cuid())
+  auctionId          String      @unique
+  buyerId            String
+  sellerId           String
+  amountPaise        Int
+  status             OrderStatus @default(PENDING)
+  shippingAddress    Json?
+  trackingNumber     String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  auction  Auction  @relation(fields: [auctionId], references: [id])
+  buyer    User     @relation("OrderBuyer", fields: [buyerId], references: [id])
+  seller   User     @relation("OrderSeller", fields: [sellerId], references: [id])
+  payment  Payment?
+  reviews  Review[]
+
+  @@index([buyerId, status])
+  @@index([sellerId, status])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  orderId        String        @unique
+  amountPaise    Int
+  status         PaymentStatus @default(PENDING)
+  provider       String        @default("SIMULATED")
+  reference      String?       @unique
+  simulatedAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model Conversation {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  participants ConversationParticipant[]
+  messages     Message[]
+}
+
+model ConversationParticipant {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  readAt         DateTime?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id])
+
+  @@index([conversationId, createdAt])
+}
+
+model Report {
+  id             String       @id @default(cuid())
+  reporterId     String
+  targetUserId   String?
+  auctionId      String?
+  reason         String
+  details        String?
+  status         ReportStatus @default(OPEN)
+  resolutionNote String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  reporter   User     @relation("ReportReporter", fields: [reporterId], references: [id])
+  targetUser User?    @relation("ReportTargetUser", fields: [targetUserId], references: [id])
+  auction    Auction? @relation(fields: [auctionId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([targetUserId])
+  @@index([auctionId])
+}
+
+model FraudAlert {
+  id          String        @id @default(cuid())
+  auctionId   String
+  targetUserId String?
+  reviewerId  String?
+  severity    FraudSeverity
+  ruleCode    String
+  explanation String
+  metadata    Json?
+  resolvedAt  DateTime?
+  createdAt   DateTime      @default(now())
+
+  auction    Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  targetUser User?   @relation("FraudTargetUser", fields: [targetUserId], references: [id])
+  reviewer   User?   @relation("FraudReviewer", fields: [reviewerId], references: [id])
+
+  @@index([severity, resolvedAt, createdAt])
+  @@index([auctionId])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  orderId     String
+  reviewerId  String
+  targetId    String
+  rating      Int
+  comment     String?
+  createdAt   DateTime @default(now())
+
+  order    Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  reviewer User  @relation("ReviewAuthor", fields: [reviewerId], references: [id])
+  target   User  @relation("ReviewTarget", fields: [targetId], references: [id])
+
+  @@unique([orderId, reviewerId])
+  @@index([targetId, createdAt])
+}

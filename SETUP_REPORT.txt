@@ -1,0 +1,11 @@
+BIDSPHERE ENVIRONMENT REPORT
+Generated: 12/01/2026 22:07:46
+
+Project: D:\Projects\BidSphere
+PostgreSQL service: Running
+PostgreSQL readiness: 127.0.0.1:5432 - accepting connections
+PostgreSQL password file: False
+Node: v26.13.0
+npm: 11.20.0
+Git: git version 2.55.0.windows.3
+Python: Python 3.10.11

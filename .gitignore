@@ -1,0 +1,31 @@
+node_modules/
+.next/
+dist/
+build/
+coverage/
+.env
+.env.*
+!.env.example
+# Local backups and temporary files
+backups/
+*.repair-*
+*.tmp
+*.log
+*.bak
+
+# Local databases and dumps
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.backup
+
+# Secrets and private keys
+*.pem
+*.key
+credentials/
+secrets/
+
+# OS files
+.DS_Store
+Thumbs.db

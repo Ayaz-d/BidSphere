@@ -1,0 +1,3398 @@
+﻿=== BIDSPHERE ADMIN IMPLEMENTATION AUDIT ===
+
+
+========== prisma\schema.prisma ==========
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+enum AuctionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  SCHEDULED
+  LIVE
+  ENDED
+  CANCELLED
+  REJECTED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  DISPUTED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum NotificationType {
+  BID_PLACED
+  OUTBID
+  AUCTION_WON
+  AUCTION_ENDING
+  AUCTION_APPROVED
+  AUCTION_REJECTED
+  ORDER_UPDATE
+  PAYMENT_UPDATE
+  NEW_MESSAGE
+  SYSTEM
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model User {
+  id                 String   @id @default(cuid())
+  name               String
+  email              String   @unique
+  passwordHash       String
+  phone              String?
+  avatarUrl          String?
+  bio                String?
+  role               UserRole @default(BUYER)
+  isVerified         Boolean  @default(false)
+  isSuspended        Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  sessions               Session[]
+  auctions               Auction[] @relation("AuctionSeller")
+  wonAuctions            Auction[] @relation("AuctionWinner")
+  bids                   Bid[] @relation("Bidder")
+  autoBids               AutoBid[]
+  watchlist              Watchlist[]
+  ordersAsBuyer          Order[] @relation("OrderBuyer")
+  ordersAsSeller         Order[] @relation("OrderSeller")
+  notifications          Notification[]
+  conversationMemberships ConversationParticipant[]
+  sentMessages           Message[]
+  reportsFiled           Report[] @relation("ReportReporter")
+  reportsAgainst         Report[] @relation("ReportTargetUser")
+  fraudAlertsOnUser      FraudAlert[] @relation("FraudTargetUser")
+  fraudAlertsAssigned    FraudAlert[] @relation("FraudReviewer")
+  activityLogs           ActivityLog[]
+  reviewsGiven           Review[] @relation("ReviewAuthor")
+  reviewsReceived        Review[] @relation("ReviewTarget")
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  auctions Auction[]
+
+  @@index([isActive])
+}
+
+model Auction {
+  id                     String        @id @default(cuid())
+  title                  String
+  slug                   String        @unique
+  description            String
+  condition              String
+  startingPricePaise     Int
+  currentBidPaise        Int
+  reservePricePaise      Int?
+  bidIncrementPaise      Int           @default(10000)
+  status                 AuctionStatus @default(DRAFT)
+  startsAt               DateTime
+  endsAt                 DateTime
+  originalEndsAt         DateTime
+  antiSnipeWindowSeconds Int           @default(30)
+  antiSnipeExtensionSeconds Int        @default(120)
+  viewCount              Int           @default(0)
+  approvedAt             DateTime?
+  rejectionReason        String?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  sellerId               String
+  categoryId             String
+  winnerId               String?
+
+  seller    User     @relation("AuctionSeller", fields: [sellerId], references: [id])
+  winner    User?    @relation("AuctionWinner", fields: [winnerId], references: [id])
+  category  Category @relation(fields: [categoryId], references: [id])
+  images    AuctionImage[]
+  bids      Bid[]
+  autoBids  AutoBid[]
+  watchlists Watchlist[]
+  order     Order?
+  reports   Report[]
+  fraudAlerts FraudAlert[]
+
+  @@index([status, startsAt, endsAt])
+  @@index([categoryId, status])
+  @@index([sellerId])
+  @@index([createdAt])
+}
+
+model AuctionImage {
+  id        String   @id @default(cuid())
+  auctionId String
+  url       String
+  altText   String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@index([auctionId, sortOrder])
+}
+
+model Bid {
+  id             String   @id @default(cuid())
+  auctionId      String
+  bidderId       String
+  amountPaise    Int
+  isProxyBid     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  bidder  User    @relation("Bidder", fields: [bidderId], references: [id])
+
+  @@index([auctionId, createdAt])
+  @@index([bidderId, createdAt])
+}
+
+model AutoBid {
+  id                String   @id @default(cuid())
+  auctionId         String
+  userId            String
+  maxBidPaise       Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([auctionId, userId])
+  @@index([auctionId, maxBidPaise])
+}
+
+model Watchlist {
+  id        String   @id @default(cuid())
+  userId    String
+  auctionId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, auctionId])
+  @@index([auctionId])
+}
+
+model Order {
+  id                 String      @id @default(cuid())
+  auctionId          String      @unique
+  buyerId            String
+  sellerId           String
+  amountPaise        Int
+  status             OrderStatus @default(PENDING)
+  shippingAddress    Json?
+  trackingNumber     String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  auction  Auction  @relation(fields: [auctionId], references: [id])
+  buyer    User     @relation("OrderBuyer", fields: [buyerId], references: [id])
+  seller   User     @relation("OrderSeller", fields: [sellerId], references: [id])
+  payment  Payment?
+  reviews  Review[]
+
+  @@index([buyerId, status])
+  @@index([sellerId, status])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  orderId        String        @unique
+  amountPaise    Int
+  status         PaymentStatus @default(PENDING)
+  provider       String        @default("SIMULATED")
+  reference      String?       @unique
+  simulatedAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model Conversation {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  participants ConversationParticipant[]
+  messages     Message[]
+}
+
+model ConversationParticipant {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  readAt         DateTime?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id])
+
+  @@index([conversationId, createdAt])
+}
+
+model Report {
+  id             String       @id @default(cuid())
+  reporterId     String
+  targetUserId   String?
+  auctionId      String?
+  reason         String
+  details        String?
+  status         ReportStatus @default(OPEN)
+  resolutionNote String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  reporter   User     @relation("ReportReporter", fields: [reporterId], references: [id])
+  targetUser User?    @relation("ReportTargetUser", fields: [targetUserId], references: [id])
+  auction    Auction? @relation(fields: [auctionId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([targetUserId])
+  @@index([auctionId])
+}
+
+model FraudAlert {
+  id          String        @id @default(cuid())
+  auctionId   String
+  targetUserId String?
+  reviewerId  String?
+  severity    FraudSeverity
+  ruleCode    String
+  explanation String
+  metadata    Json?
+  resolvedAt  DateTime?
+  createdAt   DateTime      @default(now())
+
+  auction    Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  targetUser User?   @relation("FraudTargetUser", fields: [targetUserId], references: [id])
+  reviewer   User?   @relation("FraudReviewer", fields: [reviewerId], references: [id])
+
+  @@index([severity, resolvedAt, createdAt])
+  @@index([auctionId])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  orderId     String
+  reviewerId  String
+  targetId    String
+  rating      Int
+  comment     String?
+  createdAt   DateTime @default(now())
+
+  order    Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  reviewer User  @relation("ReviewAuthor", fields: [reviewerId], references: [id])
+  target   User  @relation("ReviewTarget", fields: [targetId], references: [id])
+
+  @@unique([orderId, reviewerId])
+  @@index([targetId, createdAt])
+}
+
+
+========== apps\api\src\app.ts ==========
+import express from "express";
+import { resolve } from "node:path";
+import cors from "cors";
+import helmet from "helmet";
+import swaggerUi from "swagger-ui-express";
+
+import { env } from "./config/env";
+import apiRoutes from "./routes";
+import { swaggerDocument } from "./docs/swagger";
+import { notFoundHandler } from "./middleware/not-found";
+import { errorHandler } from "./middleware/error-handler";
+
+const app = express();
+
+app.disable("x-powered-by");
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(cors({
+  origin: env.WEB_ORIGIN,
+  credentials: true
+}));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+app.use("/uploads", express.static(resolve(__dirname, "../uploads")));
+
+app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+app.use("/api", apiRoutes);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+export default app;
+
+
+
+
+
+========== apps\api\src\routes\index.ts ==========
+import { Router } from "express";
+import healthRoutes from "./health.routes";
+import authRoutes from "./auth.routes";
+import auctionRoutes from "./auction.routes";
+import auctionImageRoutes from "./auction-image.routes";
+
+const router = Router();
+
+router.use("/health", healthRoutes);
+router.use("/auth", authRoutes);
+router.use("/auctions", auctionRoutes);
+router.use("/auctions/seller/auctions", auctionImageRoutes);
+
+export default router;
+
+
+
+
+
+========== apps\api\src\routes\auction.routes.ts ==========
+import { Router } from "express";
+import { randomUUID } from "node:crypto";
+import { z, ZodError } from "zod";
+import { AuctionStatus, UserRole } from "@prisma/client";
+
+import { prisma } from "../lib/prisma";
+import { requireAuth } from "../middleware/auth.middleware";
+import { requireSeller } from "../middleware/seller.middleware";
+import { AppError } from "../utils/app-error";
+import { asyncHandler } from "../utils/async-handler";
+
+const router = Router();
+
+const auctionInputSchema = z.object({
+  title: z.string().trim().min(8).max(120),
+  description: z.string().trim().min(40).max(5000),
+  condition: z.string().trim().min(2).max(40),
+  categoryId: z.string().min(1),
+  startingPricePaise: z.number().int().positive().max(2_000_000_000),
+  reservePricePaise: z.number().int().positive().max(2_000_000_000).nullable().optional(),
+  bidIncrementPaise: z.number().int().positive().max(100_000_000),
+  startsAt: z.coerce.date(),
+  endsAt: z.coerce.date()
+}).superRefine((data, ctx) => {
+  if (data.endsAt <= data.startsAt) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["endsAt"],
+      message: "Auction end time must be after its start time."
+    });
+  }
+
+  if (
+    data.reservePricePaise != null &&
+    data.reservePricePaise < data.startingPricePaise
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["reservePricePaise"],
+      message: "Reserve price cannot be lower than the starting price."
+    });
+  }
+});
+
+function parseAuctionBody(body: unknown) {
+  try {
+    return auctionInputSchema.parse(body);
+  } catch (error) {
+    if (error instanceof ZodError) {
+      const firstIssue = error.issues[0];
+      throw new AppError(firstIssue?.message || "Invalid auction details.", 400);
+    }
+    throw error;
+  }
+}
+
+function makeSlug(title: string) {
+  const base = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 70) || "auction";
+
+  return `${base}-${randomUUID().slice(0, 8)}`;
+}
+
+const auctionInclude = {
+  category: {
+    select: { id: true, name: true, slug: true }
+  },
+  images: {
+    orderBy: { sortOrder: "asc" as const }
+  },
+  _count: {
+    select: { bids: true }
+  }
+};
+
+function validateSubmissionDates(startsAt: Date, endsAt: Date) {
+  const now = new Date();
+
+  if (startsAt <= now) {
+    throw new AppError("Choose a future auction start time before submitting.", 400);
+  }
+
+  if (endsAt <= startsAt) {
+    throw new AppError("Auction end time must be after its start time.", 400);
+  }
+}
+
+// Public: active categories for the auction wizard.
+router.get(
+  "/categories",
+  asyncHandler(async (_req, res) => {
+    const categories = await prisma.category.findMany({
+      where: { isActive: true },
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        description: true,
+        imageUrl: true
+      }
+    });
+
+    res.json({ success: true, categories });
+  })
+);
+
+// A logged-in buyer can become a seller.
+// This endpoint can never grant ADMIN access.
+router.post(
+  "/seller/activate",
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const userId = req.authUser!.id;
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true, isSuspended: true }
+    });
+
+    if (!user || user.isSuspended) {
+      throw new AppError("Account unavailable.", 403);
+    }
+
+    if (user.role === UserRole.ADMIN) {
+      return res.json({
+        success: true,
+        message: "Administrator accounts already have seller permissions.",
+        role: user.role
+      });
+    }
+
+    if (user.role === UserRole.SELLER) {
+      return res.json({
+        success: true,
+        message: "Your seller account is already active.",
+        role: user.role
+      });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const seller = await tx.user.update({
+        where: { id: userId },
+        data: { role: UserRole.SELLER },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true
+        }
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: userId,
+          action: "SELLER_ACCOUNT_ACTIVATED",
+          entity: "User",
+          entityId: userId
+        }
+      });
+
+      return seller;
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Your seller account is now active.",
+      user: updated
+    });
+  })
+);
+
+// All routes below require an authenticated seller.
+router.use("/seller", requireAuth, requireSeller);
+
+// Seller dashboard: own auctions only.
+router.get(
+  "/seller/auctions",
+  asyncHandler(async (req, res) => {
+    const auctions = await prisma.auction.findMany({
+      where: { sellerId: req.authUser!.id },
+      include: auctionInclude,
+      orderBy: { updatedAt: "desc" }
+    });
+
+    res.json({ success: true, auctions });
+  })
+);
+
+// Create a draft auction.
+router.post(
+  "/seller/auctions",
+  asyncHandler(async (req, res) => {
+    const data = parseAuctionBody(req.body);
+    const sellerId = req.authUser!.id;
+
+    const category = await prisma.category.findFirst({
+      where: { id: data.categoryId, isActive: true },
+      select: { id: true }
+    });
+
+    if (!category) {
+      throw new AppError("Choose a valid active category.", 400);
+    }
+
+    const auction = await prisma.$transaction(async (tx) => {
+      const created = await tx.auction.create({
+        data: {
+          title: data.title,
+          slug: makeSlug(data.title),
+          description: data.description,
+          condition: data.condition,
+          startingPricePaise: data.startingPricePaise,
+          currentBidPaise: data.startingPricePaise,
+          reservePricePaise: data.reservePricePaise ?? null,
+          bidIncrementPaise: data.bidIncrementPaise,
+          startsAt: data.startsAt,
+          endsAt: data.endsAt,
+          originalEndsAt: data.endsAt,
+          status: AuctionStatus.DRAFT,
+          sellerId,
+          categoryId: data.categoryId
+        },
+        include: auctionInclude
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: sellerId,
+          action: "AUCTION_DRAFT_CREATED",
+          entity: "Auction",
+          entityId: created.id
+        }
+      });
+
+      return created;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: "Auction draft created.",
+      auction
+    });
+  })
+);
+
+// Edit a seller's own draft or rejected auction.
+// Listings with bids cannot be edited through this endpoint.
+router.patch(
+  "/seller/auctions/:id",
+  asyncHandler(async (req, res) => {
+    const data = parseAuctionBody(req.body);
+    const sellerId = req.authUser!.id;
+    const auctionId = String(req.params.id);
+
+    const existing = await prisma.auction.findFirst({
+      where: { id: auctionId, sellerId },
+
+    });
+
+    if (!existing) {
+      throw new AppError("Auction not found.", 404);
+    }
+
+    if (
+      existing.status !== AuctionStatus.DRAFT &&
+      existing.status !== AuctionStatus.REJECTED
+    ) {
+      throw new AppError("Only draft or rejected auctions can be edited.", 409);
+    }
+
+    const bidCount = await prisma.bid.count({ where: { auctionId: existing.id } });
+    if (bidCount > 0) {
+      throw new AppError("An auction with bids cannot be edited.", 409);
+    }
+
+    const category = await prisma.category.findFirst({
+      where: { id: data.categoryId, isActive: true },
+      select: { id: true }
+    });
+
+    if (!category) {
+      throw new AppError("Choose a valid active category.", 400);
+    }
+
+    const auction = await prisma.$transaction(async (tx) => {
+      const updated = await tx.auction.update({
+        where: { id: existing.id },
+        data: {
+          title: data.title,
+          slug: makeSlug(data.title),
+          description: data.description,
+          condition: data.condition,
+          startingPricePaise: data.startingPricePaise,
+          currentBidPaise: data.startingPricePaise,
+          reservePricePaise: data.reservePricePaise ?? null,
+          bidIncrementPaise: data.bidIncrementPaise,
+          startsAt: data.startsAt,
+          endsAt: data.endsAt,
+          originalEndsAt: data.endsAt,
+          status: AuctionStatus.DRAFT,
+          rejectionReason: null
+        },
+        include: auctionInclude
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: sellerId,
+          action: "AUCTION_DRAFT_UPDATED",
+          entity: "Auction",
+          entityId: existing.id
+        }
+      });
+
+      return updated;
+    });
+
+    res.json({
+      success: true,
+      message: "Auction draft updated.",
+      auction
+    });
+  })
+);
+
+// Submit a complete draft for mandatory admin approval.
+router.post(
+  "/seller/auctions/:id/submit",
+  asyncHandler(async (req, res) => {
+    const sellerId = req.authUser!.id;
+    const auctionId = String(req.params.id);
+
+    const existing = await prisma.auction.findFirst({
+      where: { id: auctionId, sellerId },
+
+    });
+
+    if (!existing) {
+      throw new AppError("Auction not found.", 404);
+    }
+
+    if (
+      existing.status !== AuctionStatus.DRAFT &&
+      existing.status !== AuctionStatus.REJECTED
+    ) {
+      throw new AppError("This auction cannot be submitted in its current status.", 409);
+    }
+
+    const bidCount = await prisma.bid.count({ where: { auctionId: existing.id } });
+    if (bidCount > 0) {
+      throw new AppError("An auction with bids cannot be resubmitted.", 409);
+    }
+
+    validateSubmissionDates(existing.startsAt, existing.endsAt);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const submitted = await tx.auction.update({
+        where: { id: existing.id },
+        data: {
+          status: AuctionStatus.PENDING_APPROVAL,
+          rejectionReason: null
+        },
+        include: auctionInclude
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: sellerId,
+          action: "AUCTION_SUBMITTED_FOR_APPROVAL",
+          entity: "Auction",
+          entityId: existing.id
+        }
+      });
+
+      return submitted;
+    });
+
+    res.json({
+      success: true,
+      message: "Auction submitted. It will remain hidden until an administrator approves it.",
+      auction: updated
+    });
+  })
+);
+
+export default router;
+
+
+
+
+========== apps\api\src\routes\auth.routes.ts ==========
+import { Router } from "express";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import cookieParser from "cookie-parser";
+import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
+
+import { prisma } from "../lib/prisma";
+import { env } from "../config/env";
+import { AppError } from "../utils/app-error";
+import { asyncHandler } from "../utils/async-handler";
+import { requireAuth } from "../middleware/auth.middleware";
+
+const router = Router();
+
+const REFRESH_COOKIE = "bidsphere_refresh";
+const REFRESH_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+
+router.use(cookieParser());
+
+const registerSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z.string().trim().email().max(255),
+  password: z.string().min(8).max(72)
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().email(),
+  password: z.string().min(1).max(72)
+});
+
+const hashToken = (token: string) =>
+  createHash("sha256").update(token).digest("hex");
+
+function createAccessToken(userId: string) {
+  return jwt.sign(
+    { sub: userId },
+    env.JWT_ACCESS_SECRET,
+    { expiresIn: 900 }
+  );
+}
+
+function setRefreshCookie(res: Parameters<Router["post"]>[1] extends never ? never : any, token: string) {
+  res.cookie(REFRESH_COOKIE, token, {
+    httpOnly: true,
+    secure: env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/auth",
+    maxAge: REFRESH_DURATION_MS
+  });
+}
+
+async function createSession(userId: string) {
+  const refreshToken = randomBytes(48).toString("hex");
+
+  await prisma.session.create({
+    data: {
+      userId,
+      tokenHash: hashToken(refreshToken),
+      expiresAt: new Date(Date.now() + REFRESH_DURATION_MS)
+    }
+  });
+
+  return {
+    refreshToken,
+    accessToken: createAccessToken(userId)
+  };
+}
+
+function publicUser(user: {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  avatarUrl: string | null;
+  isVerified: boolean;
+  createdAt: Date;
+}) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    avatarUrl: user.avatarUrl,
+    isVerified: user.isVerified,
+    createdAt: user.createdAt
+  };
+}
+
+router.post("/register", asyncHandler(async (req, res) => {
+  const parsed = registerSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    throw new AppError("Invalid registration details.", 400);
+  }
+
+  const name = parsed.data.name;
+  const email = parsed.data.email.toLowerCase();
+  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+
+  if (existing) {
+    throw new AppError("An account with this email already exists.", 409);
+  }
+
+  const user = await prisma.user.create({
+    data: {
+      name,
+      email,
+      passwordHash,
+      role: "BUYER"
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      avatarUrl: true,
+      isVerified: true,
+      createdAt: true
+    }
+  });
+
+  const session = await createSession(user.id);
+  setRefreshCookie(res, session.refreshToken);
+
+  res.status(201).json({
+    success: true,
+    message: "Account created successfully.",
+    accessToken: session.accessToken,
+    user: publicUser(user)
+  });
+}));
+
+router.post("/login", asyncHandler(async (req, res) => {
+  const parsed = loginSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    throw new AppError("Invalid email or password.", 400);
+  }
+
+  const email = parsed.data.email.toLowerCase();
+
+  const user = await prisma.user.findUnique({
+    where: { email }
+  });
+
+  if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+    throw new AppError("Invalid email or password.", 401);
+  }
+
+  if (user.isSuspended) {
+    throw new AppError("Your account has been suspended.", 403);
+  }
+
+  const session = await createSession(user.id);
+  setRefreshCookie(res, session.refreshToken);
+
+  res.status(200).json({
+    success: true,
+    message: "Login successful.",
+    accessToken: session.accessToken,
+    user: publicUser(user)
+  });
+}));
+
+router.post("/refresh", asyncHandler(async (req, res) => {
+  const oldToken = req.cookies?.[REFRESH_COOKIE];
+
+  if (!oldToken || typeof oldToken !== "string") {
+    throw new AppError("Refresh session missing.", 401);
+  }
+
+  const oldHash = hashToken(oldToken);
+
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: oldHash },
+    include: { user: true }
+  });
+
+  if (!session || session.expiresAt <= new Date()) {
+    if (session) {
+      await prisma.session.deleteMany({ where: { id: session.id } });
+    }
+    throw new AppError("Refresh session expired. Please log in again.", 401);
+  }
+
+  if (session.user.isSuspended) {
+    await prisma.session.deleteMany({ where: { id: session.id } });
+    throw new AppError("Account unavailable.", 403);
+  }
+
+  const refreshToken = randomBytes(48).toString("hex");
+
+  await prisma.$transaction(async (tx) => {
+    // Only one concurrent request can consume this refresh session.
+    const consumed = await tx.session.deleteMany({
+      where: {
+        id: session.id,
+        tokenHash: oldHash,
+        expiresAt: { gt: new Date() }
+      }
+    });
+
+    if (consumed.count !== 1) {
+      throw new AppError(
+        "Refresh session was already used. Please sign in again.",
+        401
+      );
+    }
+
+    await tx.session.create({
+      data: {
+        userId: session.userId,
+        tokenHash: hashToken(refreshToken),
+        expiresAt: new Date(Date.now() + REFRESH_DURATION_MS)
+      }
+    });
+  });
+
+  setRefreshCookie(res, refreshToken);
+
+  res.status(200).json({
+    success: true,
+    accessToken: createAccessToken(session.userId)
+  });
+}));
+
+router.post("/logout", asyncHandler(async (req, res) => {
+  const token = req.cookies?.[REFRESH_COOKIE];
+
+  if (typeof token === "string") {
+    await prisma.session.deleteMany({
+      where: { tokenHash: hashToken(token) }
+    });
+  }
+
+  res.clearCookie(REFRESH_COOKIE, {
+    httpOnly: true,
+    secure: env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/auth"
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Logged out successfully."
+  });
+}));
+
+router.get("/me", requireAuth, asyncHandler(async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.authUser!.id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      avatarUrl: true,
+      bio: true,
+      phone: true,
+      isVerified: true,
+      createdAt: true
+    }
+  });
+
+  if (!user) {
+    throw new AppError("User not found.", 404);
+  }
+
+  res.status(200).json({
+    success: true,
+    user
+  });
+}));
+
+export default router;
+
+
+
+
+========== apps\api\src\middleware\auth.middleware.ts ==========
+import type { Request, Response, NextFunction } from "express";
+import jwt from "jsonwebtoken";
+import { UserRole } from "@prisma/client";
+import { env } from "../config/env";
+import { prisma } from "../lib/prisma";
+import { AppError } from "../utils/app-error";
+
+declare global {
+  namespace Express {
+    interface Request {
+      authUser?: {
+        id: string;
+        role: UserRole;
+      };
+    }
+  }
+}
+
+export async function requireAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const header = req.headers.authorization;
+
+    if (!header?.startsWith("Bearer ")) {
+      throw new AppError("Authentication required.", 401);
+    }
+
+    const token = header.slice(7);
+    const payload = jwt.verify(token, env.JWT_ACCESS_SECRET);
+
+    if (typeof payload === "string" || !payload.sub) {
+      throw new AppError("Invalid access token.", 401);
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: { id: true, role: true, isSuspended: true }
+    });
+
+    if (!user || user.isSuspended) {
+      throw new AppError("Account unavailable.", 401);
+    }
+
+    req.authUser = { id: user.id, role: user.role };
+    next();
+  } catch (error) {
+    if (error instanceof AppError) {
+      next(error);
+    } else {
+      next(new AppError("Invalid or expired access token.", 401));
+    }
+  }
+}
+
+
+
+========== apps\api\src\middleware\seller.middleware.ts ==========
+import type { RequestHandler } from "express";
+import { UserRole } from "@prisma/client";
+import { AppError } from "../utils/app-error";
+
+export const requireSeller: RequestHandler = (req, _res, next) => {
+  if (!req.authUser) {
+    return next(new AppError("Authentication required.", 401));
+  }
+
+  if (req.authUser.role !== UserRole.SELLER) {
+    return next(new AppError("A seller account is required.", 403));
+  }
+
+  next();
+};
+
+
+
+========== apps\api\src\lib\prisma.ts ==========
+import { PrismaClient } from "@prisma/client";
+
+const globalForPrisma = globalThis as unknown as {
+  prisma?: PrismaClient;
+};
+
+export const prisma =
+  globalForPrisma.prisma ??
+  new PrismaClient({
+    log: process.env.NODE_ENV === "development"
+      ? ["warn", "error"]
+      : ["error"]
+  });
+
+if (process.env.NODE_ENV !== "production") {
+  globalForPrisma.prisma = prisma;
+}
+
+
+
+========== apps\web\src\lib\auth-context.tsx ==========
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode
+} from "react";
+import { apiRequest } from "./api";
+
+export type AuthUser = {
+  id: string;
+  name: string;
+  email: string;
+  role: "BUYER" | "SELLER" | "ADMIN";
+  avatarUrl?: string | null;
+  bio?: string | null;
+  phone?: string | null;
+  isVerified: boolean;
+  createdAt: string;
+};
+
+type AuthResponse = {
+  success: boolean;
+  accessToken: string;
+  user: AuthUser;
+};
+
+type AuthContextType = {
+  user: AuthUser | null;
+  accessToken: string | null;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+};
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+// Share one refresh request across simultaneous provider effects.
+let refreshRequest: Promise<{ success: boolean; accessToken: string }> | null = null;
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const loadUser = useCallback(async (token: string) => {
+    const result = await apiRequest<{ success: boolean; user: AuthUser }>(
+      "/auth/me",
+      { method: "GET" },
+      token
+    );
+
+    setAccessToken(token);
+    setUser(result.user);
+  }, []);
+
+  const restoreSession = useCallback(async () => {
+    let request = refreshRequest;
+
+    if (!request) {
+      request = apiRequest<{ success: boolean; accessToken: string }>(
+        "/auth/refresh",
+        { method: "POST" }
+      );
+      refreshRequest = request;
+    }
+
+    try {
+      const result = await request;
+      await loadUser(result.accessToken);
+    } catch {
+      setAccessToken(null);
+      setUser(null);
+    } finally {
+      if (refreshRequest === request) {
+        refreshRequest = null;
+      }
+      setLoading(false);
+    }
+  }, [loadUser]);
+
+  useEffect(() => {
+    void restoreSession();
+  }, [restoreSession]);
+
+  async function login(email: string, password: string) {
+    const result = await apiRequest<AuthResponse>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password })
+    });
+
+    setAccessToken(result.accessToken);
+    setUser(result.user);
+  }
+
+  async function register(name: string, email: string, password: string) {
+    const result = await apiRequest<AuthResponse>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ name, email, password })
+    });
+
+    setAccessToken(result.accessToken);
+    setUser(result.user);
+  }
+
+  async function logout() {
+    try {
+      await apiRequest("/auth/logout", { method: "POST" });
+    } finally {
+      setAccessToken(null);
+      setUser(null);
+    }
+  }
+
+  return (
+    <AuthContext.Provider
+      value={{ user, accessToken, loading, login, register, logout }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const context = useContext(AuthContext);
+
+  if (!context) {
+    throw new Error("useAuth must be used inside AuthProvider.");
+  }
+
+  return context;
+}
+
+
+
+
+========== apps\web\src\app\dashboard\page.tsx ==========
+"use client";
+
+import { useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/lib/auth-context";
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const { user, loading, logout } = useAuth();
+
+  useEffect(() => {
+    if (!loading && !user) {
+      router.replace("/login");
+    }
+  }, [loading, user, router]);
+
+  async function handleLogout() {
+    await logout();
+    router.replace("/");
+  }
+
+  if (loading || !user) {
+    return (
+      <main className="dashboard-loading">
+        <div className="dashboard-loader" />
+        <p>Preparing your BidSphere account...</p>
+      </main>
+    );
+  }
+
+  return (
+    <main className="dashboard-page">
+      <header className="dashboard-header">
+        <Link href="/" className="auth-brand">
+          <span className="brand-mark">B</span>
+          <span>bid<span className="brand-light">sphere</span></span>
+        </Link>
+        <div className="dashboard-header-actions">
+          <Link href="/">Marketplace ↗</Link>
+          <button onClick={handleLogout}>Sign out</button>
+        </div>
+      </header>
+
+      <section className="dashboard-content">
+        <div className="auth-eyebrow">YOUR BIDSPHERE ACCOUNT</div>
+        <h1>Welcome back, <em>{user.name.split(" ")[0]}.</em></h1>
+        <p className="dashboard-intro">
+          Your marketplace journey starts here.
+        </p>
+
+        <div className="dashboard-profile">
+          <div className="dashboard-avatar">
+            {user.name.charAt(0).toUpperCase()}
+          </div>
+          <div>
+            <h2>{user.name}</h2>
+            <p>{user.email}</p>
+            <span className="dashboard-role">{user.role}</span>
+          </div>
+        </div>
+
+        <div className="dashboard-grid">
+          <Link href="/#auctions" className="dashboard-card">
+            <span>01 / DISCOVER</span>
+            <h3>Explore auctions</h3>
+            <p>Discover extraordinary items in the marketplace.</p>
+            <b>Explore now ↗</b>
+          </Link>
+
+          <div className="dashboard-card">
+            <span>02 / YOUR ACTIVITY</span>
+            <h3>My watchlist</h3>
+            <p>Your saved auctions will appear here as this feature is connected.</p>
+            <b>Coming next</b>
+          </div>
+
+          <div className="dashboard-card">
+            <span>03 / SELL</span>
+            <h3>Become a seller</h3>
+            <p>Prepare to list your items for the BidSphere community.</p>
+            <b>Coming next</b>
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+
+
+========== apps\web\src\app\dashboard\seller\page.tsx ==========
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/lib/auth-context";
+import { apiRequest } from "@/lib/api";
+
+type Auction = {
+  id: string;
+  title: string;
+  slug: string;
+  status: string;
+  startingPricePaise: number;
+  currentBidPaise: number;
+  startsAt: string;
+  endsAt: string;
+  updatedAt: string;
+  category: { id: string; name: string; slug: string };
+  _count?: { bids: number };
+};
+
+const money = (paise: number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(paise / 100);
+
+const statusLabel: Record<string, string> = {
+  DRAFT: "Draft",
+  PENDING_APPROVAL: "Pending approval",
+  SCHEDULED: "Scheduled",
+  LIVE: "Live",
+  ENDED: "Ended",
+  CANCELLED: "Cancelled",
+  REJECTED: "Rejected",
+};
+
+export default function SellerDashboardPage() {
+  const router = useRouter();
+  const { user, accessToken, loading, logout } = useAuth();
+  const [auctions, setAuctions] = useState<Auction[]>([]);
+  const [fetching, setFetching] = useState(true);
+  const [error, setError] = useState("");
+
+  const loadAuctions = useCallback(async () => {
+    if (!accessToken) return;
+
+    setFetching(true);
+    setError("");
+
+    try {
+      const result = await apiRequest<{
+        success: boolean;
+        auctions: Auction[];
+      }>("/auctions/seller/auctions", { method: "GET" }, accessToken);
+
+      setAuctions(result.auctions || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load your auctions.");
+    } finally {
+      setFetching(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (!loading && !user) router.replace("/login");
+    if (!loading && user && user.role === "BUYER") router.replace("/dashboard");
+  }, [loading, user, router]);
+
+  useEffect(() => {
+    if (user?.role === "SELLER" || user?.role === "ADMIN") {
+      void loadAuctions();
+    }
+  }, [user, loadAuctions]);
+
+  async function handleLogout() {
+    await logout();
+    router.replace("/");
+  }
+
+  if (loading || !user || (user.role !== "SELLER" && user.role !== "ADMIN")) {
+    return (
+      <main className="dashboard-loading">
+        <div className="dashboard-loader" />
+        <p>Preparing your seller workspace...</p>
+      </main>
+    );
+  }
+
+  const count = (status: string) =>
+    auctions.filter((auction) => auction.status === status).length;
+
+  return (
+    <main className="seller-workspace">
+      <header className="seller-topbar">
+        <Link href="/" className="auth-brand">
+          <span className="brand-mark">B</span>
+          <span>bid<span className="brand-light">sphere</span></span>
+        </Link>
+        <nav>
+          <Link href="/">Marketplace ↗</Link>
+          <Link href="/dashboard">My account</Link>
+          <button onClick={handleLogout}>Sign out</button>
+        </nav>
+      </header>
+
+      <section className="seller-main">
+        <div className="seller-heading">
+          <div>
+            <div className="seller-kicker">BIDSPHERE / SELLER STUDIO</div>
+            <h1>Your auctions.<br /><em>Your next opportunity.</em></h1>
+            <p>Manage listings, track bids and bring exceptional items to market.</p>
+          </div>
+          <Link href="/dashboard/seller/new" className="seller-primary-button">
+            <span>＋</span> Create an auction
+          </Link>
+        </div>
+
+        <div className="seller-welcome">
+          <div className="seller-avatar">{user.name.charAt(0).toUpperCase()}</div>
+          <div>
+            <strong>Welcome, {user.name.split(" ")[0]}</strong>
+            <span>{user.email}</span>
+          </div>
+          <span className="seller-role-pill">{user.role}</span>
+        </div>
+
+        <div className="seller-stats">
+          <article>
+            <span>ALL LISTINGS</span>
+            <strong>{fetching ? "—" : auctions.length}</strong>
+            <small>Your complete catalogue</small>
+          </article>
+          <article>
+            <span>LIVE AUCTIONS</span>
+            <strong>{fetching ? "—" : count("LIVE")}</strong>
+            <small>Currently open for bids</small>
+          </article>
+          <article>
+            <span>AWAITING APPROVAL</span>
+            <strong>{fetching ? "—" : count("PENDING_APPROVAL")}</strong>
+            <small>Under marketplace review</small>
+          </article>
+          <article>
+            <span>DRAFTS</span>
+            <strong>{fetching ? "—" : count("DRAFT")}</strong>
+            <small>Not yet submitted</small>
+          </article>
+        </div>
+
+        <div className="seller-list-heading">
+          <div>
+            <span className="seller-kicker">YOUR INVENTORY</span>
+            <h2>Manage your listings</h2>
+          </div>
+          <button onClick={() => void loadAuctions()} disabled={fetching}>
+            ↻ Refresh
+          </button>
+        </div>
+
+        {error && <div className="seller-error">{error}</div>}
+
+        {fetching ? (
+          <div className="seller-empty">Loading your auctions...</div>
+        ) : auctions.length === 0 ? (
+          <div className="seller-empty">
+            <div className="seller-empty-mark">B.</div>
+            <h3>Your first listing starts here.</h3>
+            <p>Create an auction draft, set your starting price and choose when bidding begins.</p>
+            <Link href="/dashboard/seller/new" className="seller-primary-button">
+              Create your first auction ↗
+            </Link>
+          </div>
+        ) : (
+          <div className="seller-table-wrap">
+            <table className="seller-table">
+              <thead>
+                <tr>
+                  <th>AUCTION</th>
+                  <th>CATEGORY</th>
+                  <th>STARTING PRICE</th>
+                  <th>CURRENT BID</th>
+                  <th>STATUS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auctions.map((auction) => (
+                  <tr key={auction.id}>
+                    <td>
+                      <strong>{auction.title}</strong>
+                      <small>{auction.id}</small>
+                      <Link className="seller-edit-link" href={`/dashboard/seller/edit/${auction.id}`}>Edit listing ↗</Link>
+                    </td>
+                    <td>{auction.category?.name || "—"}</td>
+                    <td>{money(auction.startingPricePaise)}</td>
+                    <td>{money(auction.currentBidPaise)}</td>
+                    <td>
+                      <span className={`seller-status seller-status-${auction.status.toLowerCase()}`}>
+                        {statusLabel[auction.status] || auction.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="seller-footnote">
+          <span>SELLER STUDIO / 01</span>
+          <span>Every listing is reviewed before it becomes public.</span>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+
+
+
+========== apps\web\src\app\layout.tsx ==========
+import type { Metadata } from "next";
+import "./globals.css";
+import { AuthProvider } from "@/lib/auth-context";
+
+export const metadata: Metadata = {
+  title: "BidSphere | The Art of the Auction",
+  description:
+    "Discover rare finds, timeless pieces and extraordinary objects. Explore auctions and bid with confidence on BidSphere."
+};
+
+export default function RootLayout({
+  children
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="en" data-scroll-behavior="smooth">
+      <body>
+        <AuthProvider>{children}</AuthProvider>
+      </body>
+    </html>
+  );
+}
+
+
+
+
+========== apps\web\src\app\globals.css ==========
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap');
+@import "tailwindcss";
+
+:root{--ink:#20211f;--muted:#777970;--paper:#f8f7f3;--gold:#b28b50;--line:#e8e5dc}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:'DM Sans',Arial,sans-serif}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit}
+.announcement{height:37px;background:#242520;color:#eeeae0;display:flex;align-items:center;justify-content:center;gap:9px;font-size:10px;letter-spacing:.04em}
+.announcement>span{color:#d4b27c}.announcement a{color:#d4b27c;margin-left:10px;text-decoration:underline;text-underline-offset:3px}
+.site-header{height:84px;padding:0 7.2%;display:flex;align-items:center;justify-content:space-between;background:var(--paper);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:23px;letter-spacing:-1.4px;line-height:1}
+.brand-mark{width:37px;height:37px;background:#242520;color:#d9bd8e;display:grid;place-items:center;font-family:'Playfair Display',serif;font-size:25px;font-style:italic;border-radius:50%}
+.brand-light{font-weight:400;color:#8d8d82}
+.brand small{display:block;font-size:7px;letter-spacing:2px;font-weight:600;color:#88877e;margin-top:5px}
+.desktop-nav{display:flex;gap:38px;font-size:12px;color:#777970}.desktop-nav a{padding:34px 0}.desktop-nav a.active{color:#252620;border-bottom:2px solid var(--gold)}
+.header-actions{display:flex;align-items:center;gap:23px;font-size:11px;font-weight:600}
+.sell-link span,.signup-button span{color:#d5b783;margin-left:5px}
+.signup-button{background:#252620;color:white;padding:13px 19px;border-radius:2px}
+.hero{min-height:550px;padding:65px 7.2% 58px;display:grid;grid-template-columns: .88fr 1.12fr;gap:6%;align-items:center}
+.eyebrow{font-size:9px;letter-spacing:2px;font-weight:700;color:#8c806b;display:flex;align-items:center;gap:10px}
+.eyebrow-line{width:25px;height:1px;background:var(--gold)}
+.hero h1{font-family:'Playfair Display',serif;font-size:clamp(58px,6.2vw,86px);font-weight:500;line-height:.99;letter-spacing:-3.5px;margin:27px 0 22px}
+h1 em,h2 em{color:#aa8754;font-weight:500}
+.hero-description{max-width:410px;color:#777970;font-size:13px;line-height:1.9}
+.hero-buttons{display:flex;align-items:center;gap:25px;margin-top:29px}
+.button-dark,.button-light{display:inline-flex;align-items:center;gap:25px;background:#242520;color:white;padding:16px 20px;font-size:11px;font-weight:600;border-radius:2px}
+.button-dark span,.button-light span{color:#d7b783}
+.button-text{font-size:11px;font-weight:600}.button-text span{padding-left:7px;color:var(--gold)}
+.hero-stats{display:flex;gap:33px;margin-top:54px;padding-top:23px;border-top:1px solid var(--line)}
+.hero-stats strong{display:block;font-family:'Playfair Display',serif;font-size:26px;font-weight:500}
+.hero-stats strong span{color:var(--gold);font-size:18px}
+.hero-stats small{display:block;color:#85857d;font-size:9px;margin-top:5px}
+.hero-visual{height:420px;position:relative;background:#d8d2c5;overflow:visible}
+.hero-visual>img{width:100%;height:100%;object-fit:cover;display:block}
+.hero-image-shade{position:absolute;inset:40% 0 0;background:linear-gradient(transparent,rgba(0,0,0,.55))}
+.hero-image-label{position:absolute;bottom:27px;left:30px;color:white}
+.hero-image-label span{font-size:8px;letter-spacing:2px;color:#e4d3b6}
+.hero-image-label strong{display:block;font:26px 'Playfair Display',serif;margin:7px 0}
+.hero-image-label small{font-size:10px;color:#eee}
+.floating-note{position:absolute;top:25px;left:-25px;background:#fff;padding:13px 18px;display:flex;gap:11px;align-items:center;box-shadow:0 8px 30px #00000012}
+.live-dot{width:8px;height:8px;background:#5b986c;border-radius:50%;box-shadow:0 0 0 4px #5b986c20}
+.floating-note strong,.floating-note small{display:block;font-size:10px}.floating-note small{font-size:9px;color:#888;margin-top:4px}
+.image-index{position:absolute;right:22px;top:20px;color:white;font-size:11px}.image-index span{opacity:.6;padding:0 5px}
+.trust-strip{height:66px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:55px;color:#77776e;font-size:9px;letter-spacing:1.3px}
+.trust-strip i{height:4px;width:4px;background:#b89a6b;border-radius:50%}
+.auction-section{padding:95px 7.2% 100px}
+.section-heading{display:flex;justify-content:space-between;align-items:end}
+.section-heading h2,.how-section h2{font:500 clamp(34px,4vw,49px)/1.15 'Playfair Display',serif;letter-spacing:-1.2px;margin:17px 0 10px}
+.section-heading p,.seller-banner p{color:#777970;font-size:12px}
+.view-all{font-size:11px;font-weight:600;border-bottom:1px solid #b9a17c;padding-bottom:8px;margin-bottom:10px}
+.view-all span{color:var(--gold);margin-left:12px}
+.auction-toolbar{display:flex;justify-content:space-between;align-items:center;margin:38px 0 23px;gap:20px}
+.category-list{display:flex;gap:8px;flex-wrap:wrap}
+.category{border:1px solid var(--line);background:transparent;padding:10px 15px;border-radius:2px;font-size:10px;color:#66675f;cursor:pointer}
+.category:hover,.active-category{background:#242520;color:white;border-color:#242520}
+.search-box{height:37px;border:1px solid var(--line);display:flex;align-items:center;padding:0 10px;gap:8px;background:#fff}
+.search-box>span{font-size:20px;color:#8f805f}.search-box input{width:145px;border:0;outline:0;font-size:10px;background:transparent}.search-box kbd{font-size:8px;color:#999;border:1px solid var(--line);padding:3px}
+.auction-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px 22px}
+.auction-card{background:#fff;border:1px solid #eeece5;min-width:0;transition:transform .25s,box-shadow .25s}
+.auction-card:hover{transform:translateY(-4px);box-shadow:0 14px 35px #25252010}
+.auction-image{height:225px;position:relative;background:#eeece5;overflow:hidden}
+.auction-image img{width:100%;height:100%;object-fit:cover;transition:transform .5s}
+.auction-card:hover .auction-image img{transform:scale(1.04)}
+.item-tag{position:absolute;top:13px;left:13px;background:#f8f7f1;padding:7px 10px;font-size:8px;letter-spacing:.5px}
+.save-button{position:absolute;right:13px;top:11px;border:0;border-radius:50%;width:31px;height:31px;background:#fff;color:#333;font-size:19px;cursor:pointer}
+.save-button.is-saved{color:#b24e46}
+.auction-info{padding:19px 17px 15px}
+.item-category{font-size:8px;letter-spacing:1px;color:#999184}.item-category span{padding:0 5px;color:var(--gold)}
+.auction-info h3{font:500 19px 'Playfair Display',serif;margin:10px 0 17px}
+.bid-row{display:flex;justify-content:space-between;align-items:end;border-bottom:1px solid var(--line);padding-bottom:14px}
+.bid-row small{display:block;font-size:9px;color:#888}.bid-row strong{display:block;font:500 18px 'Playfair Display',serif;margin-top:4px}
+.bid-count strong{font-size:15px;text-align:right}.bid-count small{display:inline}
+.card-footer{display:flex;justify-content:space-between;align-items:center;padding-top:13px;font-size:9px;color:#7e7d74}
+.card-footer a{color:#292a25;font-weight:700}.card-footer a span{color:var(--gold);padding-left:5px}
+.empty-state{padding:50px;text-align:center;color:#777;grid-column:1/-1}
+.seller-banner{margin:0 7.2% 90px;background:#252620;color:white;padding:55px 7%;display:flex;justify-content:space-between;align-items:center;overflow:hidden;position:relative}
+.seller-banner .eyebrow{color:#c5b18e}.seller-banner h2{font:500 43px/1.15 'Playfair Display',serif;margin:18px 0}
+.seller-banner h2 em{color:#d5b783}.seller-banner p{color:#c2c1b9;max-width:390px;line-height:1.8;margin-bottom:25px}
+.button-light{background:#f5f2e9;color:#252620}.button-light span{color:#9c7947}
+.seller-decoration{font:italic 240px 'Playfair Display',serif;color:#ffffff0b;line-height:1}.seller-decoration span{color:#c8a56e}
+.how-section{padding:10px 7.2% 90px;text-align:center}
+.how-section .eyebrow{justify-content:center}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:50px;margin-top:55px;text-align:left}
+.steps>div{border-top:1px solid #dcd6ca;padding-top:19px}
+.steps>div>span{font:italic 22px 'Playfair Display',serif;color:#b18e5b}
+.steps h3{font:500 22px 'Playfair Display',serif;margin:12px 0 8px}
+.steps p{font-size:11px;line-height:1.8;color:#777970;max-width:250px}
+.footer{border-top:1px solid var(--line);padding:28px 7.2%;display:flex;align-items:center;justify-content:space-between}
+.footer-brand{font-size:19px}.footer-brand .brand-mark{width:31px;height:31px;font-size:20px}
+.footer p,.footer>span{font-size:9px;color:#88877e}
+@media(max-width:900px){.site-header{padding:0 4%}.hero{padding-left:5%;padding-right:5%;gap:4%}.desktop-nav{gap:17px}.header-actions{gap:12px}.trust-strip{gap:20px}.auction-section{padding-left:5%;padding-right:5%}.auction-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.hero h1{font-size:65px}}
+@media(max-width:620px){.announcement{font-size:8px}.site-header{height:70px}.desktop-nav{display:none}.header-actions{gap:12px}.sell-link{display:none}.signup-button{padding:11px}.brand{font-size:20px}.hero{grid-template-columns:1fr;padding:48px 6% 35px;gap:35px}.hero h1{font-size:66px}.hero-visual{height:320px;margin-left:12px}.floating-note{left:-12px}.hero-stats{gap:25px;margin-top:36px}.hero-stats strong{font-size:22px}.trust-strip{height:auto;padding:19px 8%;gap:13px 18px;flex-wrap:wrap;font-size:8px}.auction-section{padding:65px 5%}.section-heading{align-items:start;gap:15px;flex-direction:column}.section-heading h2,.how-section h2{font-size:37px}.auction-toolbar{align-items:stretch;flex-direction:column}.search-box input{width:100%}.auction-grid{grid-template-columns:1fr;gap:20px}.auction-image{height:250px}.seller-banner{margin:0 5% 65px;padding:38px 7%}.seller-banner h2{font-size:35px}.seller-decoration{position:absolute;right:-40px;bottom:-45px;font-size:160px}.steps{grid-template-columns:1fr;gap:24px;margin-top:35px}.how-section{padding:0 7% 65px}.footer{padding:25px 5%;flex-wrap:wrap;gap:14px}.footer p{display:none}}
+/* =========================================================
+   BIDSPHERE AUTHENTICATION AND DASHBOARD
+   ========================================================= */
+
+.auth-page {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  background: #f8f7f3;
+}
+
+.auth-showcase {
+  min-height: 100vh;
+  padding: 38px 9%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #f8f7f3;
+  background:
+    linear-gradient(135deg, rgba(26,27,23,.96), rgba(38,37,30,.90)),
+    url("https://images.unsplash.com/photo-1511499767150-a48a237f0083?w=1400&q=85") center/cover;
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  width: fit-content;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -1px;
+}
+
+.auth-brand .brand-mark {
+  flex-shrink: 0;
+}
+
+.auth-showcase-copy {
+  max-width: 540px;
+  margin: 65px 0;
+}
+
+.auth-overline,
+.auth-eyebrow {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: #ad8d5b;
+}
+
+.auth-showcase-copy h1 {
+  font: 500 clamp(55px, 6vw, 83px)/1.04 "Playfair Display", serif;
+  letter-spacing: -3px;
+  margin: 25px 0;
+}
+
+.auth-showcase-copy h1 em {
+  color: #d5b783;
+}
+
+.auth-showcase-copy p {
+  color: #c4c2b9;
+  max-width: 390px;
+  font-size: 13px;
+  line-height: 2;
+}
+
+.auth-showcase-bottom {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  color: #aaa89e;
+  font-size: 8px;
+  letter-spacing: 1px;
+}
+
+.auth-panel {
+  position: relative;
+  min-height: 100vh;
+  padding: 35px 9%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.auth-back {
+  position: absolute;
+  top: 40px;
+  left: 9%;
+  color: #777970;
+  font-size: 11px;
+}
+
+.auth-back:hover,
+.auth-switch a:hover {
+  color: #a17c49;
+}
+
+.auth-form-wrap {
+  width: 100%;
+  max-width: 430px;
+  margin: 55px auto 25px;
+}
+
+.auth-form-wrap h2 {
+  margin: 17px 0 10px;
+  font: 500 clamp(34px, 4vw, 45px)/1.15 "Playfair Display", serif;
+  letter-spacing: -1.4px;
+}
+
+.auth-form-wrap h2 em {
+  color: #aa8754;
+}
+
+.auth-subtitle {
+  margin: 0 0 32px;
+  color: #818178;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-form label {
+  margin-top: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #44443d;
+}
+
+.auth-form input {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid #e5e1d8;
+  border-radius: 2px;
+  outline: none;
+  background: #fff;
+  color: #242520;
+  font-size: 12px;
+  transition: border-color .2s, box-shadow .2s;
+}
+
+.auth-form input:focus {
+  border-color: #ae8a57;
+  box-shadow: 0 0 0 3px #ae8a5718;
+}
+
+.auth-form input::placeholder {
+  color: #aaa99f;
+}
+
+.auth-submit {
+  width: 100%;
+  min-height: 49px;
+  margin-top: 13px;
+  border: 0;
+  border-radius: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 17px;
+  background: #252620;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .2s, transform .2s;
+}
+
+.auth-submit span {
+  color: #d5b783;
+  font-size: 16px;
+}
+
+.auth-submit:hover {
+  background: #444238;
+  transform: translateY(-1px);
+}
+
+.auth-submit:disabled {
+  opacity: .65;
+  cursor: wait;
+  transform: none;
+}
+
+.auth-error {
+  padding: 12px 14px;
+  border: 1px solid #e9c9c3;
+  background: #fff4f1;
+  color: #a53f32;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.auth-switch {
+  margin-top: 24px;
+  text-align: center;
+  color: #85847b;
+  font-size: 11px;
+}
+
+.auth-switch a {
+  color: #292a25;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-security {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 38px;
+  color: #99968c;
+  font-size: 9px;
+}
+
+.auth-security span {
+  color: #a98958;
+  font-size: 15px;
+}
+
+.dashboard-page {
+  min-height: 100vh;
+  background: #f8f7f3;
+}
+
+.dashboard-header {
+  height: 82px;
+  padding: 0 7.2%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #e8e5dc;
+}
+
+.dashboard-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 25px;
+  font-size: 11px;
+}
+
+.dashboard-header-actions a {
+  font-weight: 600;
+}
+
+.dashboard-header-actions button {
+  padding: 11px 17px;
+  border: 1px solid #dcd8ce;
+  background: transparent;
+  color: #292a25;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.dashboard-content {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 85px 35px;
+}
+
+.dashboard-content > h1 {
+  margin: 17px 0 10px;
+  font: 500 clamp(38px, 5vw, 58px)/1.1 "Playfair Display", serif;
+}
+
+.dashboard-content > h1 em {
+  color: #aa8754;
+}
+
+.dashboard-intro {
+  color: #777970;
+  font-size: 13px;
+}
+
+.dashboard-profile {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 40px 0;
+  padding: 25px;
+  border: 1px solid #e8e5dc;
+  background: white;
+}
+
+.dashboard-avatar {
+  width: 55px;
+  height: 55px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #252620;
+  color: #d5b783;
+  font: 26px "Playfair Display", serif;
+}
+
+.dashboard-profile h2 {
+  margin: 0 0 5px;
+  font: 500 20px "Playfair Display", serif;
+}
+
+.dashboard-profile p {
+  margin: 0 0 8px;
+  color: #85847b;
+  font-size: 11px;
+}
+
+.dashboard-role {
+  color: #967747;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+}
+
+.dashboard-card {
+  min-height: 190px;
+  padding: 25px;
+  border: 1px solid #e8e5dc;
+  background: #fff;
+  color: #252620;
+  transition: transform .2s, box-shadow .2s;
+}
+
+.dashboard-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 30px #2525200c;
+}
+
+.dashboard-card > span {
+  color: #a18456;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+}
+
+.dashboard-card h3 {
+  margin: 24px 0 8px;
+  font: 500 23px "Playfair Display", serif;
+}
+
+.dashboard-card p {
+  min-height: 38px;
+  color: #85847b;
+  font-size: 10px;
+  line-height: 1.8;
+}
+
+.dashboard-card b {
+  display: inline-block;
+  margin-top: 12px;
+  font-size: 10px;
+}
+
+.dashboard-loading {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  color: #777970;
+  font-size: 12px;
+}
+
+.dashboard-loader {
+  width: 27px;
+  height: 27px;
+  border: 2px solid #e6e1d6;
+  border-top-color: #a98958;
+  border-radius: 50%;
+  animation: bidsphere-spin .8s linear infinite;
+}
+
+@keyframes bidsphere-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 800px) {
+  .auth-page {
+    grid-template-columns: 1fr;
+  }
+
+  .auth-showcase {
+    min-height: 290px;
+    padding: 25px 7%;
+  }
+
+  .auth-showcase-copy {
+    margin: 40px 0 20px;
+  }
+
+  .auth-showcase-copy h1 {
+    font-size: 49px;
+    margin: 14px 0;
+  }
+
+  .auth-showcase-copy p {
+    font-size: 11px;
+  }
+
+  .auth-showcase-bottom {
+    display: none;
+  }
+
+  .auth-panel {
+    min-height: 620px;
+    padding: 70px 7%;
+  }
+
+  .auth-back {
+    top: 25px;
+    left: 7%;
+  }
+
+  .auth-form-wrap {
+    margin: 20px auto;
+  }
+
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 480px) {
+  .auth-showcase {
+    min-height: 255px;
+  }
+
+  .auth-showcase-copy h1 {
+    font-size: 43px;
+  }
+
+  .auth-panel {
+    padding-left: 6%;
+    padding-right: 6%;
+  }
+
+  .dashboard-header {
+    height: 70px;
+    padding: 0 5%;
+  }
+
+  .dashboard-header-actions {
+    gap: 12px;
+  }
+
+  .dashboard-content {
+    padding: 55px 6%;
+  }
+}
+
+/* =========================================================
+   BIDSPHERE SELLER STUDIO
+========================================================= */
+
+.seller-workspace {
+  min-height: 100vh;
+  background: #f8f7f3;
+  color: #292a25;
+}
+
+.seller-topbar {
+  height: 78px;
+  padding: 0 7.2%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #e9e6dd;
+  background: #fbfaf7;
+}
+
+.seller-topbar nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.seller-topbar nav a:hover,
+.seller-back-link:hover {
+  color: #a18456;
+}
+
+.seller-topbar nav button,
+.seller-list-heading button {
+  border: 1px solid #ded9ce;
+  background: transparent;
+  padding: 10px 15px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.seller-main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 70px 35px 35px;
+}
+
+.seller-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 30px;
+  margin-bottom: 38px;
+}
+
+.seller-kicker {
+  color: #a18456;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
+
+.seller-heading h1,
+.seller-form-main > h1 {
+  margin: 17px 0 12px;
+  font: 500 clamp(40px, 5vw, 62px)/1.08 "Playfair Display", serif;
+  letter-spacing: -1.4px;
+}
+
+.seller-heading h1 em,
+.seller-form-main > h1 em {
+  color: #aa8754;
+}
+
+.seller-heading p,
+.seller-form-intro {
+  color: #777970;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.seller-primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 0 21px;
+  border: 1px solid #292a25;
+  background: #292a25;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .2s, transform .2s;
+  white-space: nowrap;
+}
+
+.seller-primary-button:hover {
+  background: #a18456;
+  border-color: #a18456;
+  transform: translateY(-2px);
+}
+
+.seller-primary-button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.seller-welcome {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 17px 20px;
+  border: 1px solid #e8e4da;
+  background: #fffefa;
+  margin-bottom: 22px;
+}
+
+.seller-avatar {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #e9dfce;
+  color: #705b3b;
+  font: 500 18px "Playfair Display", serif;
+}
+
+.seller-welcome strong,
+.seller-welcome span {
+  display: block;
+}
+
+.seller-welcome strong {
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.seller-welcome div:nth-child(2) span {
+  color: #85847b;
+  font-size: 10px;
+}
+
+.seller-role-pill {
+  margin-left: auto;
+  padding: 6px 10px;
+  background: #f0eadf;
+  color: #8b7048;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+.seller-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid #e8e4da;
+  background: #fffefa;
+}
+
+.seller-stats article {
+  min-height: 125px;
+  padding: 22px;
+  border-right: 1px solid #e8e4da;
+}
+
+.seller-stats article:last-child {
+  border-right: 0;
+}
+
+.seller-stats article > span {
+  display: block;
+  color: #89877d;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+}
+
+.seller-stats strong {
+  display: block;
+  margin: 13px 0 5px;
+  font: 500 31px "Playfair Display", serif;
+}
+
+.seller-stats small {
+  color: #89877d;
+  font-size: 9px;
+}
+
+.seller-list-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  margin: 54px 0 20px;
+}
+
+.seller-list-heading h2,
+.seller-form-section h2 {
+  margin: 8px 0 0;
+  font: 500 27px "Playfair Display", serif;
+}
+
+.seller-list-heading button {
+  font-size: 10px;
+}
+
+.seller-empty {
+  padding: 60px 20px;
+  border: 1px dashed #d8d1c3;
+  text-align: center;
+  background: #fffefa;
+}
+
+.seller-empty-mark {
+  color: #c1a77c;
+  font: italic 48px "Playfair Display", serif;
+}
+
+.seller-empty h3 {
+  margin: 13px 0 8px;
+  font: 500 25px "Playfair Display", serif;
+}
+
+.seller-empty p {
+  max-width: 430px;
+  margin: 0 auto 23px;
+  color: #85847b;
+  font-size: 11px;
+  line-height: 1.8;
+}
+
+.seller-table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e8e4da;
+  background: #fffefa;
+}
+
+.seller-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  min-width: 700px;
+}
+
+.seller-table th {
+  padding: 15px;
+  color: #89877d;
+  background: #f3f1eb;
+  font-size: 8px;
+  letter-spacing: 1px;
+}
+
+.seller-table td {
+  padding: 17px 15px;
+  border-top: 1px solid #eeece5;
+  font-size: 10px;
+}
+
+.seller-table td strong,
+.seller-table td small {
+  display: block;
+}
+
+.seller-table td strong {
+  font-size: 11px;
+  margin-bottom: 5px;
+}
+
+.seller-table td small {
+  color: #99968d;
+  font-size: 8px;
+}
+
+.seller-status {
+  display: inline-block;
+  padding: 6px 9px;
+  background: #efede7;
+  color: #6e6a5f;
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.seller-status-live {
+  background: #e5efe5;
+  color: #416b48;
+}
+
+.seller-status-pending_approval {
+  background: #f4ecd9;
+  color: #92713d;
+}
+
+.seller-status-rejected,
+.seller-status-cancelled {
+  background: #f4e5e2;
+  color: #98594f;
+}
+
+.seller-error {
+  padding: 13px 15px;
+  margin: 18px 0;
+  border: 1px solid #e5c6c0;
+  background: #fbefed;
+  color: #914f45;
+  font-size: 11px;
+}
+
+.seller-footnote {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  margin-top: 45px;
+  padding-top: 17px;
+  border-top: 1px solid #e8e4da;
+  color: #99968d;
+  font-size: 8px;
+  letter-spacing: .6px;
+}
+
+.seller-form-main {
+  width: min(850px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 45px 0 80px;
+}
+
+.seller-back-link {
+  display: inline-block;
+  margin-bottom: 42px;
+  color: #777970;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.seller-form-intro {
+  max-width: 520px;
+  margin-bottom: 38px;
+}
+
+.seller-form {
+  border: 1px solid #e8e4da;
+  background: #fffefa;
+}
+
+.seller-form-section {
+  padding: 30px;
+  border-bottom: 1px solid #e8e4da;
+}
+
+.seller-form-section > span {
+  color: #a18456;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+}
+
+.seller-form-section h2 {
+  margin: 9px 0 25px;
+}
+
+.seller-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-bottom: 21px;
+  color: #494940;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.seller-form label:last-child {
+  margin-bottom: 0;
+}
+
+.seller-form input,
+.seller-form textarea,
+.seller-form select {
+  width: 100%;
+  min-height: 45px;
+  padding: 12px 13px;
+  border: 1px solid #dedbd2;
+  border-radius: 0;
+  outline: none;
+  background: #fff;
+  color: #292a25;
+  font: 11px "DM Sans", sans-serif;
+}
+
+.seller-form textarea {
+  resize: vertical;
+  line-height: 1.7;
+}
+
+.seller-form input:focus,
+.seller-form textarea:focus,
+.seller-form select:focus {
+  border-color: #a18456;
+  box-shadow: 0 0 0 2px #a1845618;
+}
+
+.seller-form label small {
+  color: #969389;
+  font-size: 9px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.seller-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 20px;
+}
+
+.seller-optional {
+  color: #a18456;
+  font-size: 8px;
+  letter-spacing: 1px;
+}
+
+.seller-form-note {
+  color: #89877d;
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.seller-submit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 23px 30px;
+}
+
+.seller-submit-row p {
+  max-width: 390px;
+  color: #89877d;
+  font-size: 9px;
+  line-height: 1.7;
+}
+
+@media (max-width: 760px) {
+  .seller-topbar {
+    padding: 0 5%;
+  }
+
+  .seller-topbar nav {
+    gap: 12px;
+    font-size: 9px;
+  }
+
+  .seller-main {
+    padding: 45px 5% 30px;
+  }
+
+  .seller-heading {
+    align-items: start;
+    flex-direction: column;
+  }
+
+  .seller-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .seller-stats article:nth-child(2) {
+    border-right: 0;
+  }
+
+  .seller-stats article:nth-child(n+3) {
+    border-top: 1px solid #e8e4da;
+  }
+
+  .seller-form-grid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .seller-form-section {
+    padding: 23px 19px;
+  }
+
+  .seller-submit-row {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 22px 19px;
+  }
+
+  .seller-footnote {
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 430px) {
+  .seller-topbar nav {
+    gap: 9px;
+  }
+
+  .seller-topbar nav a {
+    font-size: 8px;
+  }
+
+  .seller-welcome {
+    padding: 13px;
+  }
+
+  .seller-role-pill {
+    font-size: 7px;
+  }
+}
+
+/* Seller image editor */
+.seller-image-section {
+  padding: 28px 30px;
+  margin: 0 0 25px;
+  border: 1px solid #e8e4da;
+  background: #fffefa;
+}
+
+.seller-image-section h2 {
+  margin: 9px 0;
+  font: 500 27px "Playfair Display", serif;
+}
+
+.seller-image-section > p {
+  color: #89877d;
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.seller-image-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+
+.seller-image-card {
+  position: relative;
+  border: 1px solid #e8e4da;
+  background: #f3f1eb;
+}
+
+.seller-image-card img {
+  display: block;
+  width: 100%;
+  height: 145px;
+  object-fit: cover;
+}
+
+.seller-image-card button {
+  width: 100%;
+  padding: 9px;
+  border: 0;
+  background: #f4e5e2;
+  color: #98594f;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.seller-image-empty {
+  grid-column: 1 / -1;
+  padding: 30px;
+  border: 1px dashed #d8d1c3;
+  color: #89877d;
+  font-size: 10px;
+  text-align: center;
+}
+
+.seller-file-label {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0;
+  color: #494940;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.seller-file-label input {
+  font: 10px "DM Sans", sans-serif;
+}
+
+.seller-selected-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.seller-selected-files span {
+  padding: 7px 10px;
+  background: #f0eadf;
+  color: #705b3b;
+  font-size: 9px;
+}
+
+.seller-selected-files button {
+  border: 0;
+  background: transparent;
+  color: #98594f;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.seller-edit-link {
+  display: inline-block;
+  margin-top: 7px;
+  color: #a18456;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.seller-success {
+  padding: 13px 15px;
+  margin: 18px 0;
+  border: 1px solid #cbdcc9;
+  background: #eef5ed;
+  color: #416b48;
+  font-size: 11px;
+}
+
+@media (max-width: 600px) {
+  .seller-image-section {
+    padding: 22px 18px;
+  }
+
+  .seller-image-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* BidSphere seller auction editor */
+.seller-edit-page {
+  width: min(1120px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 54px 0 100px;
+  color: var(--ink, #24231f);
+}
+
+.seller-edit-header {
+  position: relative;
+  margin-bottom: 34px;
+}
+
+.seller-edit-back {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  margin-bottom: 28px;
+  padding: 0;
+}
+
+.seller-edit-eyebrow {
+  color: #a17b42;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .16em;
+  margin: 0 0 10px;
+}
+
+.seller-edit-header h1,
+.seller-edit-section h2 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: -.035em;
+}
+
+.seller-edit-header h1 {
+  font-size: clamp(36px, 5vw, 56px);
+  margin: 0 0 10px;
+}
+
+.seller-edit-header > p:not(.seller-edit-eyebrow) {
+  color: #77736b;
+}
+
+.seller-edit-status {
+  display: inline-block;
+  margin-top: 12px;
+  padding: 7px 12px;
+  border: 1px solid #ded7c9;
+  border-radius: 30px;
+  font-size: 11px;
+  letter-spacing: .08em;
+}
+
+.seller-edit-section,
+.seller-edit-form {
+  background: #fffefa;
+  border: 1px solid #e9e4da;
+  border-radius: 16px;
+  padding: 28px;
+  margin-top: 22px;
+}
+
+.seller-edit-section-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+
+.seller-edit-section-heading h2 {
+  font-size: 30px;
+  margin: 0 0 8px;
+}
+
+.seller-edit-section-heading p:not(.seller-edit-eyebrow) {
+  color: #77736b;
+  font-size: 13px;
+  margin: 0;
+}
+
+.seller-edit-section-heading > span {
+  color: #77736b;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.seller-edit-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+}
+
+.seller-edit-image {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #f1eee7;
+  aspect-ratio: 1;
+}
+
+.seller-edit-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.seller-edit-image button {
+  position: absolute;
+  bottom: 9px;
+  right: 9px;
+  border: 0;
+  border-radius: 20px;
+  padding: 7px 11px;
+  color: white;
+  background: #302d28;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.seller-edit-empty {
+  padding: 24px;
+  border: 1px dashed #d8d0c2;
+  border-radius: 10px;
+  color: #77736b;
+  text-align: center;
+}
+
+.seller-edit-upload {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.seller-edit-upload input {
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.seller-edit-upload button,
+.seller-edit-actions button {
+  border: 0;
+  border-radius: 7px;
+  padding: 12px 18px;
+  background: #27251f;
+  color: white;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+.seller-edit-upload button:disabled,
+.seller-edit-actions button:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
+.seller-edit-form {
+  display: grid;
+  gap: 20px;
+}
+
+.seller-edit-form label {
+  display: grid;
+  gap: 9px;
+  color: #514d45;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.seller-edit-form input,
+.seller-edit-form textarea,
+.seller-edit-form select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #ded9cf;
+  border-radius: 8px;
+  padding: 13px 14px;
+  color: #292721;
+  background: #fff;
+  font: inherit;
+  font-size: 14px;
+}
+
+.seller-edit-form textarea {
+  resize: vertical;
+}
+
+.seller-edit-form input:focus,
+.seller-edit-form textarea:focus,
+.seller-edit-form select:focus {
+  outline: 2px solid #c5a36b;
+  outline-offset: 1px;
+}
+
+.seller-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.seller-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #eee9df;
+}
+
+.seller-edit-actions .seller-edit-cancel {
+  background: transparent;
+  color: #514d45;
+  border: 1px solid #ded9cf;
+}
+
+.seller-edit-message {
+  padding: 13px 16px;
+  border-radius: 8px;
+  margin: 16px 0;
+  font-size: 13px;
+}
+
+.seller-edit-error {
+  color: #963b32;
+  background: #fbefed;
+}
+
+.seller-edit-success {
+  color: #356b48;
+  background: #edf6ef;
+}
+
+@media (max-width: 650px) {
+  .seller-edit-page {
+    width: min(100% - 24px, 1120px);
+    padding-top: 28px;
+  }
+
+  .seller-edit-section,
+  .seller-edit-form {
+    padding: 18px;
+  }
+
+  .seller-edit-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .seller-edit-section-heading {
+    flex-direction: column;
+  }
+}
+
+/* BidSphere custom image upload control */
+.seller-edit-upload {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 8px;
+}
+
+.seller-edit-upload input[type="file"] {
+  flex: 1;
+  min-width: 240px;
+  max-width: 100%;
+  color: #77736b;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.seller-edit-upload input[type="file"]::file-selector-button {
+  margin-right: 14px;
+  padding: 12px 18px;
+  border: 1px solid #d9d0c1;
+  border-radius: 7px;
+  background: #f7f4ed;
+  color: #302d28;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  cursor: pointer;
+  transition: background .2s ease, border-color .2s ease;
+}
+
+.seller-edit-upload input[type="file"]::file-selector-button:hover {
+  background: #eee8dc;
+  border-color: #b99a6c;
+}
+
+.seller-edit-upload > button {
+  min-width: 145px;
+  padding: 13px 20px;
+  border: 1px solid #292721;
+  border-radius: 7px;
+  background: #292721;
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  cursor: pointer;
+  transition: background .2s ease, transform .2s ease;
+}
+
+.seller-edit-upload > button:not(:disabled):hover {
+  background: #a17b42;
+  border-color: #a17b42;
+  transform: translateY(-1px);
+}
+
+.seller-edit-upload > button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .seller-edit-upload {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .seller-edit-upload input[type="file"] {
+    width: 100%;
+  }
+
+  .seller-edit-upload > button {
+    width: 100%;
+  }
+}
+
+/* BidSphere custom image upload control */
+.seller-edit-upload {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 8px;
+}
+
+.seller-edit-upload input[type="file"] {
+  flex: 1;
+  min-width: 240px;
+  max-width: 100%;
+  color: #77736b;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.seller-edit-upload input[type="file"]::file-selector-button {
+  margin-right: 14px;
+  padding: 12px 18px;
+  border: 1px solid #d9d0c1;
+  border-radius: 7px;
+  background: #f7f4ed;
+  color: #302d28;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  cursor: pointer;
+  transition: background .2s ease, border-color .2s ease;
+}
+
+.seller-edit-upload input[type="file"]::file-selector-button:hover {
+  background: #eee8dc;
+  border-color: #b99a6c;
+}
+
+.seller-edit-upload > button {
+  min-width: 145px;
+  padding: 13px 20px;
+  border: 1px solid #292721;
+  border-radius: 7px;
+  background: #292721;
+  color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  cursor: pointer;
+  transition: background .2s ease, transform .2s ease;
+}
+
+.seller-edit-upload > button:not(:disabled):hover {
+  background: #a17b42;
+  border-color: #a17b42;
+  transform: translateY(-1px);
+}
+
+.seller-edit-upload > button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .seller-edit-upload {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .seller-edit-upload input[type="file"] {
+    width: 100%;
+  }
+
+  .seller-edit-upload > button {
+    width: 100%;
+  }
+}
+
+
+
+========== apps\web\package.json ==========
+{
+    "name":  "@bidsphere/web",
+    "version":  "0.1.0",
+    "private":  true,
+    "scripts":  {
+                    "dev":  "next dev",
+                    "build":  "next build",
+                    "start":  "next start",
+                    "lint":  "eslint"
+                },
+    "dependencies":  {
+                         "next":  "16.4.6",
+                         "react":  "19.3.0",
+                         "react-dom":  "19.3.0"
+                     },
+    "devDependencies":  {
+                            "@tailwindcss/turbopack":  "4.3.3",
+                            "@types/node":  "^20",
+                            "@types/react":  "^19",
+                            "@types/react-dom":  "^19",
+                            "eslint":  "^9",
+                            "eslint-config-next":  "16.4.6",
+                            "tailwindcss":  "4.3.3",
+                            "typescript":  "^5"
+                        }
+}
+
+
+========== apps\api\package.json ==========
+{
+  "name": "@bidsphere/api",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "socket.io": "^4.8.1",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.13.4",
+    "@types/swagger-ui-express": "^4.1.8",
+    "prisma": "^6.19.3",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
+

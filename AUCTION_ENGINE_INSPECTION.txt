@@ -1,0 +1,1034 @@
+BIDSPHERE - AUCTION ENGINE SOURCE INSPECTION
+Generated: 12/07/2026 18:42:58
+Project: D:\Projects\BidSphere
+
+================================================================================
+FILE: prisma\schema.prisma
+================================================================================
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+enum AuctionStatus {
+  DRAFT
+  PENDING_APPROVAL
+  SCHEDULED
+  LIVE
+  ENDED
+  CANCELLED
+  REJECTED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  DISPUTED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum NotificationType {
+  BID_PLACED
+  OUTBID
+  AUCTION_WON
+  AUCTION_ENDING
+  AUCTION_APPROVED
+  AUCTION_REJECTED
+  ORDER_UPDATE
+  PAYMENT_UPDATE
+  NEW_MESSAGE
+  SYSTEM
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model User {
+  id                 String   @id @default(cuid())
+  name               String
+  email              String   @unique
+  passwordHash       String
+  phone              String?
+  avatarUrl          String?
+  bio                String?
+  role               UserRole @default(BUYER)
+  isVerified         Boolean  @default(false)
+  isSuspended        Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  sessions               Session[]
+  auctions               Auction[] @relation("AuctionSeller")
+  wonAuctions            Auction[] @relation("AuctionWinner")
+  bids                   Bid[] @relation("Bidder")
+  autoBids               AutoBid[]
+  watchlist              Watchlist[]
+  ordersAsBuyer          Order[] @relation("OrderBuyer")
+  ordersAsSeller         Order[] @relation("OrderSeller")
+  notifications          Notification[]
+  conversationMemberships ConversationParticipant[]
+  sentMessages           Message[]
+  reportsFiled           Report[] @relation("ReportReporter")
+  reportsAgainst         Report[] @relation("ReportTargetUser")
+  fraudAlertsOnUser      FraudAlert[] @relation("FraudTargetUser")
+  fraudAlertsAssigned    FraudAlert[] @relation("FraudReviewer")
+  activityLogs           ActivityLog[]
+  reviewsGiven           Review[] @relation("ReviewAuthor")
+  reviewsReceived        Review[] @relation("ReviewTarget")
+
+  @@index([role])
+  @@index([createdAt])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Category {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  auctions Auction[]
+
+  @@index([isActive])
+}
+
+model Auction {
+  id                     String        @id @default(cuid())
+  title                  String
+  slug                   String        @unique
+  description            String
+  condition              String
+  startingPricePaise     Int
+  currentBidPaise        Int
+  reservePricePaise      Int?
+  bidIncrementPaise      Int           @default(10000)
+  status                 AuctionStatus @default(DRAFT)
+  startsAt               DateTime
+  endsAt                 DateTime
+  originalEndsAt         DateTime
+  antiSnipeWindowSeconds Int           @default(30)
+  antiSnipeExtensionSeconds Int        @default(120)
+  viewCount              Int           @default(0)
+  approvedAt             DateTime?
+  rejectionReason        String?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  sellerId               String
+  categoryId             String
+  winnerId               String?
+
+  seller    User     @relation("AuctionSeller", fields: [sellerId], references: [id])
+  winner    User?    @relation("AuctionWinner", fields: [winnerId], references: [id])
+  category  Category @relation(fields: [categoryId], references: [id])
+  images    AuctionImage[]
+  bids      Bid[]
+  autoBids  AutoBid[]
+  watchlists Watchlist[]
+  order     Order?
+  reports   Report[]
+  fraudAlerts FraudAlert[]
+
+  @@index([status, startsAt, endsAt])
+  @@index([categoryId, status])
+  @@index([sellerId])
+  @@index([createdAt])
+}
+
+model AuctionImage {
+  id        String   @id @default(cuid())
+  auctionId String
+  url       String
+  altText   String?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@index([auctionId, sortOrder])
+}
+
+model Bid {
+  id             String   @id @default(cuid())
+  auctionId      String
+  bidderId       String
+  amountPaise    Int
+  isProxyBid     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  bidder  User    @relation("Bidder", fields: [bidderId], references: [id])
+
+  @@index([auctionId, createdAt])
+  @@index([bidderId, createdAt])
+}
+
+model AutoBid {
+  id                String   @id @default(cuid())
+  auctionId         String
+  userId            String
+  maxBidPaise       Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([auctionId, userId])
+  @@index([auctionId, maxBidPaise])
+}
+
+model Watchlist {
+  id        String   @id @default(cuid())
+  userId    String
+  auctionId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  auction Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, auctionId])
+  @@index([auctionId])
+}
+
+model Order {
+  id                 String      @id @default(cuid())
+  auctionId          String      @unique
+  buyerId            String
+  sellerId           String
+  amountPaise        Int
+  status             OrderStatus @default(PENDING)
+  shippingAddress    Json?
+  trackingNumber     String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  auction  Auction  @relation(fields: [auctionId], references: [id])
+  buyer    User     @relation("OrderBuyer", fields: [buyerId], references: [id])
+  seller   User     @relation("OrderSeller", fields: [sellerId], references: [id])
+  payment  Payment?
+  reviews  Review[]
+
+  @@index([buyerId, status])
+  @@index([sellerId, status])
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  orderId        String        @unique
+  amountPaise    Int
+  status         PaymentStatus @default(PENDING)
+  provider       String        @default("SIMULATED")
+  reference      String?       @unique
+  simulatedAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+}
+
+model Conversation {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  participants ConversationParticipant[]
+  messages     Message[]
+}
+
+model ConversationParticipant {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String
+  readAt         DateTime?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id])
+
+  @@index([conversationId, createdAt])
+}
+
+model Report {
+  id             String       @id @default(cuid())
+  reporterId     String
+  targetUserId   String?
+  auctionId      String?
+  reason         String
+  details        String?
+  status         ReportStatus @default(OPEN)
+  resolutionNote String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  reporter   User     @relation("ReportReporter", fields: [reporterId], references: [id])
+  targetUser User?    @relation("ReportTargetUser", fields: [targetUserId], references: [id])
+  auction    Auction? @relation(fields: [auctionId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([targetUserId])
+  @@index([auctionId])
+}
+
+model FraudAlert {
+  id          String        @id @default(cuid())
+  auctionId   String
+  targetUserId String?
+  reviewerId  String?
+  severity    FraudSeverity
+  ruleCode    String
+  explanation String
+  metadata    Json?
+  resolvedAt  DateTime?
+  createdAt   DateTime      @default(now())
+
+  auction    Auction @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  targetUser User?   @relation("FraudTargetUser", fields: [targetUserId], references: [id])
+  reviewer   User?   @relation("FraudReviewer", fields: [reviewerId], references: [id])
+
+  @@index([severity, resolvedAt, createdAt])
+  @@index([auctionId])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  orderId     String
+  reviewerId  String
+  targetId    String
+  rating      Int
+  comment     String?
+  createdAt   DateTime @default(now())
+
+  order    Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  reviewer User  @relation("ReviewAuthor", fields: [reviewerId], references: [id])
+  target   User  @relation("ReviewTarget", fields: [targetId], references: [id])
+
+  @@unique([orderId, reviewerId])
+  @@index([targetId, createdAt])
+}
+
+================================================================================
+FILE: apps\api\src\routes\auction.routes.ts
+================================================================================
+import { Router } from "express";
+import { randomUUID } from "node:crypto";
+import { z, ZodError } from "zod";
+import { AuctionStatus, UserRole } from "@prisma/client";
+
+import { prisma } from "../lib/prisma";
+import { requireAuth } from "../middleware/auth.middleware";
+import { requireSeller } from "../middleware/seller.middleware";
+import { AppError } from "../utils/app-error";
+import { asyncHandler } from "../utils/async-handler";
+
+const router = Router();
+
+const auctionInputSchema = z.object({
+  title: z.string().trim().min(8).max(120),
+  description: z.string().trim().min(40).max(5000),
+  condition: z.string().trim().min(2).max(40),
+  categoryId: z.string().min(1),
+  startingPricePaise: z.number().int().positive().max(2_000_000_000),
+  reservePricePaise: z.number().int().positive().max(2_000_000_000).nullable().optional(),
+  bidIncrementPaise: z.number().int().positive().max(100_000_000),
+  startsAt: z.coerce.date(),
+  endsAt: z.coerce.date()
+}).superRefine((data, ctx) => {
+  if (data.endsAt <= data.startsAt) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["endsAt"],
+      message: "Auction end time must be after its start time."
+    });
+  }
+
+  if (
+    data.reservePricePaise != null &&
+    data.reservePricePaise < data.startingPricePaise
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["reservePricePaise"],
+      message: "Reserve price cannot be lower than the starting price."
+    });
+  }
+});
+
+function parseAuctionBody(body: unknown) {
+  try {
+    return auctionInputSchema.parse(body);
+  } catch (error) {
+    if (error instanceof ZodError) {
+      const firstIssue = error.issues[0];
+      throw new AppError(firstIssue?.message || "Invalid auction details.", 400);
+    }
+    throw error;
+  }
+}
+
+function makeSlug(title: string) {
+  const base = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 70) || "auction";
+
+  return `${base}-${randomUUID().slice(0, 8)}`;
+}
+
+const auctionInclude = {
+  category: {
+    select: { id: true, name: true, slug: true }
+  },
+  images: {
+    orderBy: { sortOrder: "asc" as const }
+  },
+  _count: {
+    select: { bids: true }
+  }
+};
+
+function validateSubmissionDates(startsAt: Date, endsAt: Date) {
+  const now = new Date();
+
+  if (startsAt <= now) {
+    throw new AppError("Choose a future auction start time before submitting.", 400);
+  }
+
+  if (endsAt <= startsAt) {
+    throw new AppError("Auction end time must be after its start time.", 400);
+  }
+}
+
+// Public: active categories for the auction wizard.
+router.get(
+  "/categories",
+  asyncHandler(async (_req, res) => {
+    const categories = await prisma.category.findMany({
+      where: { isActive: true },
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        description: true,
+        imageUrl: true
+      }
+    });
+
+    res.json({ success: true, categories });
+  })
+);
+
+// A logged-in buyer can become a seller.
+// This endpoint can never grant ADMIN access.
+router.post(
+  "/seller/activate",
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const userId = req.authUser!.id;
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true, isSuspended: true }
+    });
+
+    if (!user || user.isSuspended) {
+      throw new AppError("Account unavailable.", 403);
+    }
+
+    if (user.role === UserRole.ADMIN) {
+      return res.json({
+        success: true,
+        message: "Administrator accounts already have seller permissions.",
+        role: user.role
+      });
+    }
+
+    if (user.role === UserRole.SELLER) {
+      return res.json({
+        success: true,
+        message: "Your seller account is already active.",
+        role: user.role
+      });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const seller = await tx.user.update({
+        where: { id: userId },
+        data: { role: UserRole.SELLER },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true
+        }
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: userId,
+          action: "SELLER_ACCOUNT_ACTIVATED",
+          entity: "User",
+          entityId: userId
+        }
+      });
+
+      return seller;
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Your seller account is now active.",
+      user: updated
+    });
+  })
+);
+
+// All routes below require an authenticated seller.
+router.use("/seller", requireAuth, requireSeller);
+
+// Seller dashboard: own auctions only.
+router.get(
+  "/seller/auctions",
+  asyncHandler(async (req, res) => {
+    const auctions = await prisma.auction.findMany({
+      where: { sellerId: req.authUser!.id },
+      include: auctionInclude,
+      orderBy: { updatedAt: "desc" }
+    });
+
+    res.json({ success: true, auctions });
+  })
+);
+
+// Create a draft auction.
+router.post(
+  "/seller/auctions",
+  asyncHandler(async (req, res) => {
+    const data = parseAuctionBody(req.body);
+    const sellerId = req.authUser!.id;
+
+    const category = await prisma.category.findFirst({
+      where: { id: data.categoryId, isActive: true },
+      select: { id: true }
+    });
+
+    if (!category) {
+      throw new AppError("Choose a valid active category.", 400);
+    }
+
+    const auction = await prisma.$transaction(async (tx) => {
+      const created = await tx.auction.create({
+        data: {
+          title: data.title,
+          slug: makeSlug(data.title),
+          description: data.description,
+          condition: data.condition,
+          startingPricePaise: data.startingPricePaise,
+          currentBidPaise: data.startingPricePaise,
+          reservePricePaise: data.reservePricePaise ?? null,
+          bidIncrementPaise: data.bidIncrementPaise,
+          startsAt: data.startsAt,
+          endsAt: data.endsAt,
+          originalEndsAt: data.endsAt,
+          status: AuctionStatus.DRAFT,
+          sellerId,
+          categoryId: data.categoryId
+        },
+        include: auctionInclude
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: sellerId,
+          action: "AUCTION_DRAFT_CREATED",
+          entity: "Auction",
+          entityId: created.id
+        }
+      });
+
+      return created;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: "Auction draft created.",
+      auction
+    });
+  })
+);
+
+// Edit a seller's own draft or rejected auction.
+// Listings with bids cannot be edited through this endpoint.
+router.patch(
+  "/seller/auctions/:id",
+  asyncHandler(async (req, res) => {
+    const data = parseAuctionBody(req.body);
+    const sellerId = req.authUser!.id;
+    const auctionId = String(req.params.id);
+
+    const existing = await prisma.auction.findFirst({
+      where: { id: auctionId, sellerId },
+
+    });
+
+    if (!existing) {
+      throw new AppError("Auction not found.", 404);
+    }
+
+    if (
+      existing.status !== AuctionStatus.DRAFT &&
+      existing.status !== AuctionStatus.REJECTED
+    ) {
+      throw new AppError("Only draft or rejected auctions can be edited.", 409);
+    }
+
+    const bidCount = await prisma.bid.count({ where: { auctionId: existing.id } });
+    if (bidCount > 0) {
+      throw new AppError("An auction with bids cannot be edited.", 409);
+    }
+
+    const category = await prisma.category.findFirst({
+      where: { id: data.categoryId, isActive: true },
+      select: { id: true }
+    });
+
+    if (!category) {
+      throw new AppError("Choose a valid active category.", 400);
+    }
+
+    const auction = await prisma.$transaction(async (tx) => {
+      const updated = await tx.auction.update({
+        where: { id: existing.id },
+        data: {
+          title: data.title,
+          slug: makeSlug(data.title),
+          description: data.description,
+          condition: data.condition,
+          startingPricePaise: data.startingPricePaise,
+          currentBidPaise: data.startingPricePaise,
+          reservePricePaise: data.reservePricePaise ?? null,
+          bidIncrementPaise: data.bidIncrementPaise,
+          startsAt: data.startsAt,
+          endsAt: data.endsAt,
+          originalEndsAt: data.endsAt,
+          status: AuctionStatus.DRAFT,
+          rejectionReason: null
+        },
+        include: auctionInclude
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: sellerId,
+          action: "AUCTION_DRAFT_UPDATED",
+          entity: "Auction",
+          entityId: existing.id
+        }
+      });
+
+      return updated;
+    });
+
+    res.json({
+      success: true,
+      message: "Auction draft updated.",
+      auction
+    });
+  })
+);
+
+// Submit a complete draft for mandatory admin approval.
+router.post(
+  "/seller/auctions/:id/submit",
+  asyncHandler(async (req, res) => {
+    const sellerId = req.authUser!.id;
+    const auctionId = String(req.params.id);
+
+    const existing = await prisma.auction.findFirst({
+      where: { id: auctionId, sellerId },
+
+    });
+
+    if (!existing) {
+      throw new AppError("Auction not found.", 404);
+    }
+
+    if (
+      existing.status !== AuctionStatus.DRAFT &&
+      existing.status !== AuctionStatus.REJECTED
+    ) {
+      throw new AppError("This auction cannot be submitted in its current status.", 409);
+    }
+
+    const bidCount = await prisma.bid.count({ where: { auctionId: existing.id } });
+    if (bidCount > 0) {
+      throw new AppError("An auction with bids cannot be resubmitted.", 409);
+    }
+
+    validateSubmissionDates(existing.startsAt, existing.endsAt);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const submitted = await tx.auction.update({
+        where: { id: existing.id },
+        data: {
+          status: AuctionStatus.PENDING_APPROVAL,
+          rejectionReason: null
+        },
+        include: auctionInclude
+      });
+
+      await tx.activityLog.create({
+        data: {
+          actorId: sellerId,
+          action: "AUCTION_SUBMITTED_FOR_APPROVAL",
+          entity: "Auction",
+          entityId: existing.id
+        }
+      });
+
+      return submitted;
+    });
+
+    res.json({
+      success: true,
+      message: "Auction submitted. It will remain hidden until an administrator approves it.",
+      auction: updated
+    });
+  })
+);
+
+export default router;
+
+
+
+================================================================================
+FILE: apps\api\src\routes\index.ts
+================================================================================
+import { Router } from "express";
+import healthRoutes from "./health.routes";
+import authRoutes from "./auth.routes";
+import auctionRoutes from "./auction.routes";
+import auctionImageRoutes from "./auction-image.routes";
+import adminRoutes from "./admin.routes";
+import adminManagementRoutes from "./admin-management.routes";
+import adminCatalogRoutes from "./admin-catalog.routes";
+
+const router = Router();
+
+router.use("/health", healthRoutes);
+router.use("/auth", authRoutes);
+router.use("/auctions", auctionRoutes);
+router.use("/auctions/seller/auctions", auctionImageRoutes);
+router.use("/admin", adminRoutes);
+router.use("/admin-management", adminManagementRoutes);
+router.use("/admin-catalog", adminCatalogRoutes);
+
+export default router;
+
+
+================================================================================
+FILE: apps\api\src\server.ts
+================================================================================
+import { createServer } from "node:http";
+import { Server } from "socket.io";
+
+import app from "./app";
+import { env } from "./config/env";
+import { prisma } from "./lib/prisma";
+
+const httpServer = createServer(app);
+
+const io = new Server(httpServer, {
+  cors: {
+    origin: env.WEB_ORIGIN,
+    credentials: true
+  }
+});
+
+io.on("connection", (socket) => {
+  console.log(`Socket connected: ${socket.id}`);
+
+  socket.on("disconnect", () => {
+    console.log(`Socket disconnected: ${socket.id}`);
+  });
+});
+
+httpServer.listen(env.API_PORT, "0.0.0.0", () => {
+  console.log("-------------------------------------");
+  console.log("       BidSphere API started");
+  console.log("-------------------------------------");
+  console.log(`API:      http://localhost:${env.API_PORT}`);
+  console.log(`Health:   http://localhost:${env.API_PORT}/api/health`);
+  console.log(`Database: http://localhost:${env.API_PORT}/api/health/database`);
+  console.log(`Swagger:  http://localhost:${env.API_PORT}/api/docs`);
+  console.log("-------------------------------------");
+});
+
+const shutdown = async (signal: string) => {
+  console.log(`${signal} received. Shutting down BidSphere API...`);
+
+  httpServer.close(async () => {
+    io.close();
+
+    await prisma.$disconnect();
+
+    console.log("BidSphere API shut down successfully.");
+    process.exit(0);
+  });
+};
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+
+================================================================================
+FILE: apps\api\src\app.ts
+================================================================================
+import express from "express";
+import { resolve } from "node:path";
+import cors from "cors";
+import helmet from "helmet";
+import swaggerUi from "swagger-ui-express";
+
+import { env } from "./config/env";
+import apiRoutes from "./routes";
+import { swaggerDocument } from "./docs/swagger";
+import { notFoundHandler } from "./middleware/not-found";
+import { errorHandler } from "./middleware/error-handler";
+
+const app = express();
+
+app.disable("x-powered-by");
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(cors({
+  origin: env.WEB_ORIGIN,
+  credentials: true
+}));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+app.use("/uploads", express.static(resolve(__dirname, "../uploads")));
+
+app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+app.use("/api", apiRoutes);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+export default app;
+
+
+
+
+================================================================================
+FILE: apps\api\src\middleware\auth.middleware.ts
+================================================================================
+import type { Request, Response, NextFunction } from "express";
+import jwt from "jsonwebtoken";
+import { UserRole } from "@prisma/client";
+import { env } from "../config/env";
+import { prisma } from "../lib/prisma";
+import { AppError } from "../utils/app-error";
+
+declare global {
+  namespace Express {
+    interface Request {
+      authUser?: {
+        id: string;
+        role: UserRole;
+      };
+    }
+  }
+}
+
+export async function requireAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const header = req.headers.authorization;
+
+    if (!header?.startsWith("Bearer ")) {
+      throw new AppError("Authentication required.", 401);
+    }
+
+    const token = header.slice(7);
+    const payload = jwt.verify(token, env.JWT_ACCESS_SECRET);
+
+    if (typeof payload === "string" || !payload.sub) {
+      throw new AppError("Invalid access token.", 401);
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: { id: true, role: true, isSuspended: true }
+    });
+
+    if (!user || user.isSuspended) {
+      throw new AppError("Account unavailable.", 401);
+    }
+
+    req.authUser = { id: user.id, role: user.role };
+    next();
+  } catch (error) {
+    if (error instanceof AppError) {
+      next(error);
+    } else {
+      next(new AppError("Invalid or expired access token.", 401));
+    }
+  }
+}
+
+
+================================================================================
+FILE: apps\api\src\utils\app-error.ts
+================================================================================
+export class AppError extends Error {
+  public readonly statusCode: number;
+  public readonly isOperational: boolean;
+
+  constructor(message: string, statusCode = 500) {
+    super(message);
+    this.name = "AppError";
+    this.statusCode = statusCode;
+    this.isOperational = true;
+
+    Error.captureStackTrace(this, this.constructor);
+  }
+}
+
+
+================================================================================
+FILE: apps\api\package.json
+================================================================================
+{
+  "name": "@bidsphere/api",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "socket.io": "^4.8.1",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.13.4",
+    "@types/swagger-ui-express": "^4.1.8",
+    "prisma": "^6.19.3",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
+
